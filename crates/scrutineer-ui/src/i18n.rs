@@ -385,6 +385,486 @@ pub fn tr(locale: Locale, id: &'static str) -> &'static str {
         }
         (_, "drive-err-unsupported") => "Starting races from Scrutineer is Windows-only for now.",
 
+        (Locale::De, "drive-change-car") => "Auto wechseln",
+        (Locale::Hu, "drive-change-car") => "Autó cseréje",
+        (Locale::SrLatn, "drive-change-car") => "Promeni automobil",
+        (_, "drive-change-car") => "Change car",
+
+        (Locale::De, "drive-change-track") => "Strecke wechseln",
+        (Locale::Hu, "drive-change-track") => "Pálya cseréje",
+        (Locale::SrLatn, "drive-change-track") => "Promeni stazu",
+        (_, "drive-change-track") => "Change track",
+
+        (Locale::De, "drive-choose-car") => "Auto wählen",
+        (Locale::Hu, "drive-choose-car") => "Válassz autót",
+        (Locale::SrLatn, "drive-choose-car") => "Izaberi automobil",
+        (_, "drive-choose-car") => "Choose a car",
+
+        (Locale::De, "drive-choose-track") => "Strecke wählen",
+        (Locale::Hu, "drive-choose-track") => "Válassz pályát",
+        (Locale::SrLatn, "drive-choose-track") => "Izaberi stazu",
+        (_, "drive-choose-track") => "Choose a track",
+
+        (Locale::De, "drive-livery") => "Lackierung",
+        (Locale::Hu, "drive-livery") => "Festés",
+        (Locale::SrLatn, "drive-livery") => "Dizajn",
+        (_, "drive-livery") => "Livery",
+
+        (Locale::De, "drive-layout") => "Variante",
+        (Locale::Hu, "drive-layout") => "Vonalvezetés",
+        (Locale::SrLatn, "drive-layout") => "Konfiguracija",
+        (_, "drive-layout") => "Layout",
+
+        (Locale::De, "drive-mode-practice-desc") => "Freie Runden aus der Box",
+        (Locale::Hu, "drive-mode-practice-desc") => "Szabad körök a boxból",
+        (Locale::SrLatn, "drive-mode-practice-desc") => "Slobodni krugovi iz boksa",
+        (_, "drive-mode-practice-desc") => "Free laps from the pits",
+
+        (Locale::De, "drive-mode-hotlap-desc") => "Fliegende Runden auf leerer Strecke",
+        (Locale::Hu, "drive-mode-hotlap-desc") => "Repülő körök üres pályán",
+        (Locale::SrLatn, "drive-mode-hotlap-desc") => "Leteći krugovi na praznoj stazi",
+        (_, "drive-mode-hotlap-desc") => "Flying laps on an empty track",
+
+        (Locale::De, "drive-mode-race-desc") => "Start vom Grid gegen KI",
+        (Locale::Hu, "drive-mode-race-desc") => "Rajt a rácsról MI ellen",
+        (Locale::SrLatn, "drive-mode-race-desc") => "Start sa rešetke protiv AI",
+        (_, "drive-mode-race-desc") => "Start from the grid against AI",
+
+        (Locale::De, "drive-max") => "max. {n}",
+        (Locale::Hu, "drive-max") => "max. {n}",
+        (Locale::SrLatn, "drive-max") => "maks. {n}",
+        (_, "drive-max") => "max {n}",
+
+        (Locale::De, "drive-grip") => "Streckenzustand",
+        (Locale::Hu, "drive-grip") => "Pályafelület",
+        (Locale::SrLatn, "drive-grip") => "Stanje staze",
+        (_, "drive-grip") => "Track surface",
+
+        (Locale::De, "grip-optimum") => "Optimal",
+        (Locale::Hu, "grip-optimum") => "Optimális",
+        (Locale::SrLatn, "grip-optimum") => "Optimalno",
+        (_, "grip-optimum") => "Optimum",
+
+        (Locale::De, "grip-fast") => "Schnell",
+        (Locale::Hu, "grip-fast") => "Gyors",
+        (Locale::SrLatn, "grip-fast") => "Brzo",
+        (_, "grip-fast") => "Fast",
+
+        (Locale::De, "grip-green") => "Grün",
+        (Locale::Hu, "grip-green") => "Zöld",
+        (Locale::SrLatn, "grip-green") => "Zeleno",
+        (_, "grip-green") => "Green",
+
+        (Locale::De, "grip-slow") => "Langsam",
+        (Locale::Hu, "grip-slow") => "Lassú",
+        (Locale::SrLatn, "grip-slow") => "Sporo",
+        (_, "grip-slow") => "Slow",
+
+        (Locale::De, "grip-old") => "Alt",
+        (Locale::Hu, "grip-old") => "Régi",
+        (Locale::SrLatn, "grip-old") => "Staro",
+        (_, "grip-old") => "Old",
+
+        (Locale::De, "grip-dusty") => "Staubig",
+        (Locale::Hu, "grip-dusty") => "Poros",
+        (Locale::SrLatn, "grip-dusty") => "Prašnjavo",
+        (_, "grip-dusty") => "Dusty",
+
+        (Locale::De, "grip-optimum-desc") => {
+            "Perfekter Grip ab der ersten Runde. Ideal für Hotlaps."
+        }
+        (Locale::Hu, "grip-optimum-desc") => "Tökéletes tapadás az első körtől. Hotlaphez ideális.",
+        (Locale::SrLatn, "grip-optimum-desc") => {
+            "Savršen grip od prvog kruga. Najbolje za brze krugove."
+        }
+        (_, "grip-optimum-desc") => "Perfect grip from the first lap. Best for hotlapping.",
+
+        (Locale::De, "grip-fast-desc") => "Schon zu Beginn sehr griffig.",
+        (Locale::Hu, "grip-fast-desc") => "Már az elején nagyon tapadós.",
+        (Locale::SrLatn, "grip-fast-desc") => "Veoma dobar grip od početka.",
+        (_, "grip-fast-desc") => "Very grippy right from the start.",
+
+        (Locale::De, "grip-green-desc") => "Saubere Strecke, die mit jeder Runde besser wird.",
+        (Locale::Hu, "grip-green-desc") => "Tiszta pálya, körről körre javul.",
+        (Locale::SrLatn, "grip-green-desc") => "Čista staza koja se popravlja sa svakim krugom.",
+        (_, "grip-green-desc") => "A clean track that improves with more laps.",
+
+        (Locale::De, "grip-slow-desc") => "Langsame Strecke, die kaum besser wird.",
+        (Locale::Hu, "grip-slow-desc") => "Lassú pálya, alig javul.",
+        (Locale::SrLatn, "grip-slow-desc") => "Spora staza koja se malo popravlja.",
+        (_, "grip-slow-desc") => "A slow track that does not improve much.",
+
+        (Locale::De, "grip-old-desc") => "Alter Asphalt. Wenig Grip, der kaum besser wird.",
+        (Locale::Hu, "grip-old-desc") => "Régi aszfalt. Gyenge tapadás, ami nem javul hamar.",
+        (Locale::SrLatn, "grip-old-desc") => "Stari asfalt. Loš grip koji se neće brzo popraviti.",
+        (_, "grip-old-desc") => "Old tarmac. Bad grip that will not get better soon.",
+
+        (Locale::De, "grip-dusty-desc") => "Sehr rutschig, wird mit jeder Runde schnell besser.",
+        (Locale::Hu, "grip-dusty-desc") => "Nagyon csúszós, körről körre gyorsan javul.",
+        (Locale::SrLatn, "grip-dusty-desc") => "Veoma klizavo, brzo se popravlja sa krugovima.",
+        (_, "grip-dusty-desc") => "Very slippery, improves fast with more laps.",
+
+        (Locale::De, "time-dawn") => "Morgendämmerung",
+        (Locale::Hu, "time-dawn") => "Hajnal",
+        (Locale::SrLatn, "time-dawn") => "Zora",
+        (_, "time-dawn") => "Dawn",
+
+        (Locale::De, "time-morning") => "Morgen",
+        (Locale::Hu, "time-morning") => "Reggel",
+        (Locale::SrLatn, "time-morning") => "Jutro",
+        (_, "time-morning") => "Morning",
+
+        (Locale::De, "time-noon") => "Mittag",
+        (Locale::Hu, "time-noon") => "Dél",
+        (Locale::SrLatn, "time-noon") => "Podne",
+        (_, "time-noon") => "Noon",
+
+        (Locale::De, "time-afternoon") => "Nachmittag",
+        (Locale::Hu, "time-afternoon") => "Délután",
+        (Locale::SrLatn, "time-afternoon") => "Popodne",
+        (_, "time-afternoon") => "Afternoon",
+
+        (Locale::De, "time-golden") => "Goldene Stunde",
+        (Locale::Hu, "time-golden") => "Aranyóra",
+        (Locale::SrLatn, "time-golden") => "Zlatni sat",
+        (_, "time-golden") => "Golden hour",
+
+        (Locale::De, "time-dusk") => "Abenddämmerung",
+        (Locale::Hu, "time-dusk") => "Alkonyat",
+        (Locale::SrLatn, "time-dusk") => "Sumrak",
+        (_, "time-dusk") => "Dusk",
+
+        (Locale::De, "time-night") => "Nacht",
+        (Locale::Hu, "time-night") => "Éjszaka",
+        (Locale::SrLatn, "time-night") => "Noć",
+        (_, "time-night") => "Night",
+
+        (Locale::De, "drive-night-needs-csp") => "Nachtfahrten benötigen Custom Shaders Patch.",
+        (Locale::Hu, "drive-night-needs-csp") => {
+            "Az éjszakai vezetéshez Custom Shaders Patch kell."
+        }
+        (Locale::SrLatn, "drive-night-needs-csp") => "Noćna vožnja zahteva Custom Shaders Patch.",
+        (_, "drive-night-needs-csp") => "Night driving needs Custom Shaders Patch.",
+
+        (Locale::De, "drive-weather-engine") => "Wetter-Engine",
+        (Locale::Hu, "drive-weather-engine") => "Időjárás-motor",
+        (Locale::SrLatn, "drive-weather-engine") => "Sistem vremena",
+        (_, "drive-weather-engine") => "Weather engine",
+
+        (Locale::De, "drive-engine-pure") => "Pure",
+        (Locale::Hu, "drive-engine-pure") => "Pure",
+        (Locale::SrLatn, "drive-engine-pure") => "Pure",
+        (_, "drive-engine-pure") => "Pure",
+
+        (Locale::De, "drive-engine-csp") => "CSP-Standard",
+        (Locale::Hu, "drive-engine-csp") => "CSP alap",
+        (Locale::SrLatn, "drive-engine-csp") => "CSP standard",
+        (_, "drive-engine-csp") => "CSP standard",
+
+        (Locale::De, "drive-pure-hint") => "Pure: realistischer Himmel, Wolken und nasse Straßen.",
+        (Locale::Hu, "drive-pure-hint") => "Pure: valósághű égbolt, felhők és nedves út.",
+        (Locale::SrLatn, "drive-pure-hint") => "Pure: realistično nebo, oblaci i mokar put.",
+        (_, "drive-pure-hint") => "Pure: realistic sky, clouds and wet roads.",
+
+        (Locale::De, "drive-csp-hint") => {
+            "Der in Custom Shaders Patch eingebaute Wetter-Controller."
+        }
+        (Locale::Hu, "drive-csp-hint") => "A Custom Shaders Patch beépített időjárás-vezérlője.",
+        (Locale::SrLatn, "drive-csp-hint") => {
+            "Ugrađeni kontroler vremena iz Custom Shaders Patch-a."
+        }
+        (_, "drive-csp-hint") => "The weather controller built into Custom Shaders Patch.",
+
+        (Locale::De, "drive-more-weather") => "Mehr Wetter",
+        (Locale::Hu, "drive-more-weather") => "Több időjárás",
+        (Locale::SrLatn, "drive-more-weather") => "Više vremenskih uslova",
+        (_, "drive-more-weather") => "More weather",
+
+        (Locale::De, "drive-less-weather") => "Weniger Optionen",
+        (Locale::Hu, "drive-less-weather") => "Kevesebb lehetőség",
+        (Locale::SrLatn, "drive-less-weather") => "Manje opcija",
+        (_, "drive-less-weather") => "Fewer options",
+
+        (Locale::De, "drive-vanilla-weather") => {
+            "Installiere Custom Shaders Patch für über 30 Wettertypen, Regen und Nachtfahrten."
+        }
+        (Locale::Hu, "drive-vanilla-weather") => {
+            "Telepítsd a Custom Shaders Patch-et 30+ időjárásért, esőért és éjszakai vezetésért."
+        }
+        (Locale::SrLatn, "drive-vanilla-weather") => {
+            "Instalirajte Custom Shaders Patch za 30+ vrsta vremena, kišu i noćnu vožnju."
+        }
+        (_, "drive-vanilla-weather") => {
+            "Install Custom Shaders Patch for 30+ weather types, rain and night driving."
+        }
+
+        (Locale::De, "drive-air") => "Luft",
+        (Locale::Hu, "drive-air") => "Levegő",
+        (Locale::SrLatn, "drive-air") => "Vazduh",
+        (_, "drive-air") => "Air",
+
+        (Locale::De, "drive-road") => "Asphalt",
+        (Locale::Hu, "drive-road") => "Aszfalt",
+        (Locale::SrLatn, "drive-road") => "Asfalt",
+        (_, "drive-road") => "Road",
+
+        (Locale::De, "drive-road-hint") => "Die Asphalttemperatur folgt Tageszeit und Wetter.",
+        (Locale::Hu, "drive-road-hint") => {
+            "Az aszfalt hőmérséklete a napszakot és az időjárást követi."
+        }
+        (Locale::SrLatn, "drive-road-hint") => "Temperatura asfalta prati doba dana i vreme.",
+        (_, "drive-road-hint") => "Road temperature follows the time of day and weather.",
+
+        (Locale::De, "drive-search-cars") => "Autos suchen",
+        (Locale::Hu, "drive-search-cars") => "Autók keresése",
+        (Locale::SrLatn, "drive-search-cars") => "Pretraži automobile",
+        (_, "drive-search-cars") => "Search cars",
+
+        (Locale::De, "drive-search-tracks") => "Strecken suchen",
+        (Locale::Hu, "drive-search-tracks") => "Pályák keresése",
+        (Locale::SrLatn, "drive-search-tracks") => "Pretraži staze",
+        (_, "drive-search-tracks") => "Search tracks",
+
+        (Locale::De, "drive-scope-recent") => "Zuletzt",
+        (Locale::Hu, "drive-scope-recent") => "Legutóbbi",
+        (Locale::SrLatn, "drive-scope-recent") => "Nedavno",
+        (_, "drive-scope-recent") => "Recent",
+
+        (Locale::De, "drive-scope-favourites") => "Favoriten",
+        (Locale::Hu, "drive-scope-favourites") => "Kedvencek",
+        (Locale::SrLatn, "drive-scope-favourites") => "Omiljeno",
+        (_, "drive-scope-favourites") => "Favourites",
+
+        (Locale::De, "drive-scope-all") => "Alle",
+        (Locale::Hu, "drive-scope-all") => "Összes",
+        (Locale::SrLatn, "drive-scope-all") => "Sve",
+        (_, "drive-scope-all") => "All",
+
+        (Locale::De, "drive-no-results") => "Keine Treffer.",
+        (Locale::Hu, "drive-no-results") => "Nincs találat.",
+        (Locale::SrLatn, "drive-no-results") => "Nema rezultata.",
+        (_, "drive-no-results") => "Nothing matches your search.",
+
+        (Locale::De, "drive-enter-hint") => "Enter wählt den ersten Treffer · Esc schließt",
+        (Locale::Hu, "drive-enter-hint") => "Enter: első találat · Esc: bezárás",
+        (Locale::SrLatn, "drive-enter-hint") => "Enter bira prvi rezultat · Esc zatvara",
+        (_, "drive-enter-hint") => "Enter picks the first result · Esc closes",
+
+        (Locale::De, "drive-repeat-last") => "Letzte wiederholen",
+        (Locale::Hu, "drive-repeat-last") => "Előző ismétlése",
+        (Locale::SrLatn, "drive-repeat-last") => "Ponovi poslednju",
+        (_, "drive-repeat-last") => "Repeat last",
+
+        (Locale::De, "drive-in-game") => "Im Spiel…",
+        (Locale::Hu, "drive-in-game") => "Játékban…",
+        (Locale::SrLatn, "drive-in-game") => "U igri…",
+        (_, "drive-in-game") => "In game…",
+
+        (Locale::De, "drive-enter-to-drive") => "Enter",
+        (Locale::Hu, "drive-enter-to-drive") => "Enter",
+        (Locale::SrLatn, "drive-enter-to-drive") => "Enter",
+        (_, "drive-enter-to-drive") => "Enter",
+
+        (Locale::De, "drive-layouts-n") => "{n} Varianten",
+        (Locale::Hu, "drive-layouts-n") => "{n} vonalvezetés",
+        (Locale::SrLatn, "drive-layouts-n") => "{n} konfiguracija",
+        (_, "drive-layouts-n") => "{n} layouts",
+
+        (Locale::De, "drive-pits-n") => "{n} Boxen",
+        (Locale::Hu, "drive-pits-n") => "{n} boxhely",
+        (Locale::SrLatn, "drive-pits-n") => "{n} boksova",
+        (_, "drive-pits-n") => "{n} pit boxes",
+
+        (Locale::De, "wx-group-dry") => "Trocken",
+        (Locale::Hu, "wx-group-dry") => "Száraz",
+        (Locale::SrLatn, "wx-group-dry") => "Suvo",
+        (_, "wx-group-dry") => "Dry",
+
+        (Locale::De, "wx-group-visibility") => "Sicht",
+        (Locale::Hu, "wx-group-visibility") => "Látótávolság",
+        (Locale::SrLatn, "wx-group-visibility") => "Vidljivost",
+        (_, "wx-group-visibility") => "Visibility",
+
+        (Locale::De, "wx-group-rain") => "Regen",
+        (Locale::Hu, "wx-group-rain") => "Eső",
+        (Locale::SrLatn, "wx-group-rain") => "Kiša",
+        (_, "wx-group-rain") => "Rain",
+
+        (Locale::De, "wx-group-storm") => "Sturm",
+        (Locale::Hu, "wx-group-storm") => "Vihar",
+        (Locale::SrLatn, "wx-group-storm") => "Oluja",
+        (_, "wx-group-storm") => "Storm",
+
+        (Locale::De, "wx-group-winter") => "Winter",
+        (Locale::Hu, "wx-group-winter") => "Tél",
+        (Locale::SrLatn, "wx-group-winter") => "Zima",
+        (_, "wx-group-winter") => "Winter",
+
+        (Locale::De, "wx-clear") => "Klar",
+        (Locale::Hu, "wx-clear") => "Tiszta",
+        (Locale::SrLatn, "wx-clear") => "Vedro",
+        (_, "wx-clear") => "Clear",
+
+        (Locale::De, "wx-few-clouds") => "Leicht bewölkt",
+        (Locale::Hu, "wx-few-clouds") => "Kevés felhő",
+        (Locale::SrLatn, "wx-few-clouds") => "Malo oblaka",
+        (_, "wx-few-clouds") => "Few clouds",
+
+        (Locale::De, "wx-scattered-clouds") => "Aufgelockert",
+        (Locale::Hu, "wx-scattered-clouds") => "Szórt felhőzet",
+        (Locale::SrLatn, "wx-scattered-clouds") => "Raštrkani oblaci",
+        (_, "wx-scattered-clouds") => "Scattered clouds",
+
+        (Locale::De, "wx-broken-clouds") => "Stark bewölkt",
+        (Locale::Hu, "wx-broken-clouds") => "Szakadozott felhőzet",
+        (Locale::SrLatn, "wx-broken-clouds") => "Isprekidani oblaci",
+        (_, "wx-broken-clouds") => "Broken clouds",
+
+        (Locale::De, "wx-overcast") => "Bedeckt",
+        (Locale::Hu, "wx-overcast") => "Borult",
+        (Locale::SrLatn, "wx-overcast") => "Oblačno",
+        (_, "wx-overcast") => "Overcast",
+
+        (Locale::De, "wx-windy") => "Windig",
+        (Locale::Hu, "wx-windy") => "Szeles",
+        (Locale::SrLatn, "wx-windy") => "Vetrovito",
+        (_, "wx-windy") => "Windy",
+
+        (Locale::De, "wx-hot") => "Heiß",
+        (Locale::Hu, "wx-hot") => "Forró",
+        (Locale::SrLatn, "wx-hot") => "Vrućina",
+        (_, "wx-hot") => "Hot",
+
+        (Locale::De, "wx-cold") => "Kalt",
+        (Locale::Hu, "wx-cold") => "Hideg",
+        (Locale::SrLatn, "wx-cold") => "Hladno",
+        (_, "wx-cold") => "Cold",
+
+        (Locale::De, "wx-mist") => "Dunst",
+        (Locale::Hu, "wx-mist") => "Pára",
+        (Locale::SrLatn, "wx-mist") => "Izmaglica",
+        (_, "wx-mist") => "Mist",
+
+        (Locale::De, "wx-fog") => "Nebel",
+        (Locale::Hu, "wx-fog") => "Köd",
+        (Locale::SrLatn, "wx-fog") => "Magla",
+        (_, "wx-fog") => "Fog",
+
+        (Locale::De, "wx-haze") => "Diesig",
+        (Locale::Hu, "wx-haze") => "Párás",
+        (Locale::SrLatn, "wx-haze") => "Sumaglica",
+        (_, "wx-haze") => "Haze",
+
+        (Locale::De, "wx-dust") => "Staub",
+        (Locale::Hu, "wx-dust") => "Por",
+        (Locale::SrLatn, "wx-dust") => "Prašina",
+        (_, "wx-dust") => "Dust",
+
+        (Locale::De, "wx-sand") => "Sand",
+        (Locale::Hu, "wx-sand") => "Homok",
+        (Locale::SrLatn, "wx-sand") => "Pesak",
+        (_, "wx-sand") => "Sand",
+
+        (Locale::De, "wx-smoke") => "Rauch",
+        (Locale::Hu, "wx-smoke") => "Füst",
+        (Locale::SrLatn, "wx-smoke") => "Dim",
+        (_, "wx-smoke") => "Smoke",
+
+        (Locale::De, "wx-light-drizzle") => "Leichter Niesel",
+        (Locale::Hu, "wx-light-drizzle") => "Enyhe szitálás",
+        (Locale::SrLatn, "wx-light-drizzle") => "Slaba rosulja",
+        (_, "wx-light-drizzle") => "Light drizzle",
+
+        (Locale::De, "wx-drizzle") => "Nieselregen",
+        (Locale::Hu, "wx-drizzle") => "Szitálás",
+        (Locale::SrLatn, "wx-drizzle") => "Rosulja",
+        (_, "wx-drizzle") => "Drizzle",
+
+        (Locale::De, "wx-heavy-drizzle") => "Starker Niesel",
+        (Locale::Hu, "wx-heavy-drizzle") => "Erős szitálás",
+        (Locale::SrLatn, "wx-heavy-drizzle") => "Jaka rosulja",
+        (_, "wx-heavy-drizzle") => "Heavy drizzle",
+
+        (Locale::De, "wx-light-rain") => "Leichter Regen",
+        (Locale::Hu, "wx-light-rain") => "Gyenge eső",
+        (Locale::SrLatn, "wx-light-rain") => "Slaba kiša",
+        (_, "wx-light-rain") => "Light rain",
+
+        (Locale::De, "wx-rain") => "Regen",
+        (Locale::Hu, "wx-rain") => "Eső",
+        (Locale::SrLatn, "wx-rain") => "Kiša",
+        (_, "wx-rain") => "Rain",
+
+        (Locale::De, "wx-heavy-rain") => "Starkregen",
+        (Locale::Hu, "wx-heavy-rain") => "Heves eső",
+        (Locale::SrLatn, "wx-heavy-rain") => "Jaka kiša",
+        (_, "wx-heavy-rain") => "Heavy rain",
+
+        (Locale::De, "wx-light-thunderstorm") => "Leichtes Gewitter",
+        (Locale::Hu, "wx-light-thunderstorm") => "Gyenge zivatar",
+        (Locale::SrLatn, "wx-light-thunderstorm") => "Slaba grmljavina",
+        (_, "wx-light-thunderstorm") => "Light thunderstorm",
+
+        (Locale::De, "wx-thunderstorm") => "Gewitter",
+        (Locale::Hu, "wx-thunderstorm") => "Zivatar",
+        (Locale::SrLatn, "wx-thunderstorm") => "Grmljavina",
+        (_, "wx-thunderstorm") => "Thunderstorm",
+
+        (Locale::De, "wx-heavy-thunderstorm") => "Schweres Gewitter",
+        (Locale::Hu, "wx-heavy-thunderstorm") => "Heves zivatar",
+        (Locale::SrLatn, "wx-heavy-thunderstorm") => "Jaka grmljavina",
+        (_, "wx-heavy-thunderstorm") => "Heavy thunderstorm",
+
+        (Locale::De, "wx-squalls") => "Böen",
+        (Locale::Hu, "wx-squalls") => "Szélrohamok",
+        (Locale::SrLatn, "wx-squalls") => "Udari vetra",
+        (_, "wx-squalls") => "Squalls",
+
+        (Locale::De, "wx-tornado") => "Tornado",
+        (Locale::Hu, "wx-tornado") => "Tornádó",
+        (Locale::SrLatn, "wx-tornado") => "Tornado",
+        (_, "wx-tornado") => "Tornado",
+
+        (Locale::De, "wx-hurricane") => "Hurrikan",
+        (Locale::Hu, "wx-hurricane") => "Hurrikán",
+        (Locale::SrLatn, "wx-hurricane") => "Uragan",
+        (_, "wx-hurricane") => "Hurricane",
+
+        (Locale::De, "wx-hail") => "Hagel",
+        (Locale::Hu, "wx-hail") => "Jégeső",
+        (Locale::SrLatn, "wx-hail") => "Grad",
+        (_, "wx-hail") => "Hail",
+
+        (Locale::De, "wx-light-snow") => "Leichter Schnee",
+        (Locale::Hu, "wx-light-snow") => "Gyenge havazás",
+        (Locale::SrLatn, "wx-light-snow") => "Slab sneg",
+        (_, "wx-light-snow") => "Light snow",
+
+        (Locale::De, "wx-snow") => "Schnee",
+        (Locale::Hu, "wx-snow") => "Havazás",
+        (Locale::SrLatn, "wx-snow") => "Sneg",
+        (_, "wx-snow") => "Snow",
+
+        (Locale::De, "wx-heavy-snow") => "Starker Schnee",
+        (Locale::Hu, "wx-heavy-snow") => "Erős havazás",
+        (Locale::SrLatn, "wx-heavy-snow") => "Jak sneg",
+        (_, "wx-heavy-snow") => "Heavy snow",
+
+        (Locale::De, "wx-light-sleet") => "Leichter Schneeregen",
+        (Locale::Hu, "wx-light-sleet") => "Gyenge havas eső",
+        (Locale::SrLatn, "wx-light-sleet") => "Slaba susnežica",
+        (_, "wx-light-sleet") => "Light sleet",
+
+        (Locale::De, "wx-sleet") => "Schneeregen",
+        (Locale::Hu, "wx-sleet") => "Havas eső",
+        (Locale::SrLatn, "wx-sleet") => "Susnežica",
+        (_, "wx-sleet") => "Sleet",
+
+        (Locale::De, "wx-heavy-sleet") => "Starker Schneeregen",
+        (Locale::Hu, "wx-heavy-sleet") => "Erős havas eső",
+        (Locale::SrLatn, "wx-heavy-sleet") => "Jaka susnežica",
+        (_, "wx-heavy-sleet") => "Heavy sleet",
+
         _ => id,
     }
 }
@@ -485,6 +965,98 @@ mod tests {
         "btn-open-settings",
         "err-invalid-folder-title",
         "err-no-content-dir",
+        "drive-change-car",
+        "drive-change-track",
+        "drive-choose-car",
+        "drive-choose-track",
+        "drive-livery",
+        "drive-layout",
+        "drive-mode-practice-desc",
+        "drive-mode-hotlap-desc",
+        "drive-mode-race-desc",
+        "drive-max",
+        "drive-grip",
+        "grip-optimum",
+        "grip-fast",
+        "grip-green",
+        "grip-slow",
+        "grip-old",
+        "grip-dusty",
+        "grip-optimum-desc",
+        "grip-fast-desc",
+        "grip-green-desc",
+        "grip-slow-desc",
+        "grip-old-desc",
+        "grip-dusty-desc",
+        "time-dawn",
+        "time-morning",
+        "time-noon",
+        "time-afternoon",
+        "time-golden",
+        "time-dusk",
+        "time-night",
+        "drive-night-needs-csp",
+        "drive-weather-engine",
+        "drive-engine-pure",
+        "drive-engine-csp",
+        "drive-pure-hint",
+        "drive-csp-hint",
+        "drive-more-weather",
+        "drive-less-weather",
+        "drive-vanilla-weather",
+        "drive-air",
+        "drive-road",
+        "drive-road-hint",
+        "drive-search-cars",
+        "drive-search-tracks",
+        "drive-scope-recent",
+        "drive-scope-favourites",
+        "drive-scope-all",
+        "drive-no-results",
+        "drive-enter-hint",
+        "drive-repeat-last",
+        "drive-in-game",
+        "drive-enter-to-drive",
+        "drive-layouts-n",
+        "drive-pits-n",
+        "wx-group-dry",
+        "wx-group-visibility",
+        "wx-group-rain",
+        "wx-group-storm",
+        "wx-group-winter",
+        "wx-clear",
+        "wx-few-clouds",
+        "wx-scattered-clouds",
+        "wx-broken-clouds",
+        "wx-overcast",
+        "wx-windy",
+        "wx-hot",
+        "wx-cold",
+        "wx-mist",
+        "wx-fog",
+        "wx-haze",
+        "wx-dust",
+        "wx-sand",
+        "wx-smoke",
+        "wx-light-drizzle",
+        "wx-drizzle",
+        "wx-heavy-drizzle",
+        "wx-light-rain",
+        "wx-rain",
+        "wx-heavy-rain",
+        "wx-light-thunderstorm",
+        "wx-thunderstorm",
+        "wx-heavy-thunderstorm",
+        "wx-squalls",
+        "wx-tornado",
+        "wx-hurricane",
+        "wx-hail",
+        "wx-light-snow",
+        "wx-snow",
+        "wx-heavy-snow",
+        "wx-light-sleet",
+        "wx-sleet",
+        "wx-heavy-sleet",
     ];
 
     #[test]

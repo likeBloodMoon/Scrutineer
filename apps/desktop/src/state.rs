@@ -41,6 +41,12 @@ pub struct UserState {
     /// Last Quick Drive session, for "Drive again".
     #[serde(default)]
     pub last_drive: Option<scrutineer_launch::DriveRequest>,
+    /// Car IDs used in Quick Drive, most recent first.
+    #[serde(default)]
+    pub recent_cars: Vec<String>,
+    /// Track IDs used in Quick Drive, most recent first.
+    #[serde(default)]
+    pub recent_tracks: Vec<String>,
 }
 
 impl UserState {

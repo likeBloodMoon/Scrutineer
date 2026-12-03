@@ -23,7 +23,7 @@ use crate::fonts::semibold_family;
 use crate::gamepad::{GamepadInput, NavAction};
 use crate::i18n::{Locale, tr, trf};
 use crate::theme::{Motion, Palette, Radius, Spacing, ThemeMode, TypeScale, apply_theme};
-use scrutineer_launch::{DriveOutcome, DriveRequest};
+use scrutineer_launch::{DriveOutcome, DriveRequest, GameFeatures, WeatherPreset};
 
 mod drive;
 
@@ -120,7 +120,7 @@ pub enum UiAction {
     /// Appearance / language settings changed and should be persisted.
     SetPreferences(Preferences),
     /// Write `race.ini` and start Assetto Corsa with this session.
-    StartDrive(DriveRequest),
+    StartDrive(Box<DriveRequest>),
 }
 
 /// State of the Quick Drive game process, owned by the host.
@@ -182,8 +182,13 @@ pub struct UiSnapshot<'a> {
     pub brand_aliases: &'a HashMap<String, String>,
     pub smart_lists: &'a [(String, String)],
     pub drive_status: &'a DriveStatus,
-    /// Installed weather presets (`content/weather` folder names).
-    pub weathers: &'a [String],
+    /// Installed weather presets (`content/weather`).
+    pub weathers: &'a [WeatherPreset],
+    /// Custom Shaders Patch / Pure capabilities of the installed game.
+    pub features: GameFeatures,
+    /// Car and track IDs used in Quick Drive, most recent first.
+    pub recent_cars: &'a [String],
+    pub recent_tracks: &'a [String],
     /// The last session started, for "Drive again".
     pub last_drive: Option<&'a DriveRequest>,
     /// Driver name / nationality to use (from the player's existing `race.ini`).
@@ -238,6 +243,7 @@ pub struct ScrutineerUi {
     /// Quick Drive form; seeded from the last session or the current selection.
     pub drive_form: DriveRequest,
     drive_form_seeded: bool,
+    drive_ui: drive::DriveUiState,
 
     pub selected_car: Option<usize>,
     pub selected_skin: usize,
@@ -312,6 +318,7 @@ impl ScrutineerUi {
             cmd_track_hits: Vec::new(),
             drive_form: DriveRequest::default(),
             drive_form_seeded: false,
+            drive_ui: drive::DriveUiState::default(),
             selected_car: None,
             selected_skin: 0,
             show_all_skins: false,
@@ -820,9 +827,10 @@ impl ScrutineerUi {
             self.show_shortcuts = !self.show_shortcuts;
         }
         // The brand picker popover owns Escape and the arrow keys while it is open.
-        let picker_open = self.brand_picker.open
+        let picker_open = (self.brand_picker.open
             && self.section == Section::Library
-            && self.library_tab == LibraryTab::Cars;
+            && self.library_tab == LibraryTab::Cars)
+            || (self.section == Section::Drive && self.drive_ui.picker.is_some());
         if !picker_open && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
             if self.show_cmd_palette {
                 self.show_cmd_palette = false;
@@ -904,6 +912,8 @@ impl ScrutineerUi {
                     NavAction::Activate => {
                         if !snap.first_run_complete && snap.detected_ac_dir.is_some() {
                             actions.push(UiAction::ConfirmFirstRun);
+                        } else if self.section == Section::Drive {
+                            self.drive_ui.start_requested = true;
                         } else if self.section == Section::Library {
                             match self.library_tab {
                                 LibraryTab::Cars => {
@@ -922,7 +932,9 @@ impl ScrutineerUi {
                         }
                     }
                     NavAction::Back => {
-                        if self.show_cmd_palette {
+                        if self.drive_ui.picker.is_some() {
+                            self.drive_ui.picker = None;
+                        } else if self.show_cmd_palette {
                             self.show_cmd_palette = false;
                         } else if self.show_shortcuts {
                             self.show_shortcuts = false;
@@ -2951,6 +2963,9 @@ mod tests {
                 smart_lists: &[],
                 drive_status: &DriveStatus::Idle,
                 weathers: &[],
+                features: GameFeatures::default(),
+                recent_cars: &[],
+                recent_tracks: &[],
                 last_drive: None,
                 driver_name: "Player",
                 nationality: "",

@@ -59,7 +59,8 @@ struct DesktopApp {
     drive_status: DriveStatus,
     drive_rx: Option<Receiver<DriveOutcome>>,
     /// Installed weather presets (`content/weather`).
-    weathers: Vec<String>,
+    weathers: Vec<scrutineer_launch::WeatherPreset>,
+    features: scrutineer_launch::GameFeatures,
     /// Driver name / nationality from the player's existing `race.ini`.
     driver: (String, String),
 }
@@ -93,6 +94,7 @@ impl DesktopApp {
             drive_status: DriveStatus::Idle,
             drive_rx: None,
             weathers: Vec::new(),
+            features: scrutineer_launch::GameFeatures::default(),
             driver: ("Player".into(), String::new()),
         };
         app.refresh_game_info();
@@ -110,7 +112,12 @@ impl DesktopApp {
         self.weathers = self
             .paths
             .as_ref()
-            .map(|p| scrutineer_launch::list_weathers(&p.install_dir))
+            .map(|p| scrutineer_launch::list_weather_presets(&p.install_dir))
+            .unwrap_or_default();
+        self.features = self
+            .paths
+            .as_ref()
+            .map(|p| scrutineer_launch::detect_features(&p.install_dir))
             .unwrap_or_default();
         if let Some(identity) = self
             .docs_dir
@@ -157,6 +164,8 @@ impl DesktopApp {
                 });
                 self.drive_rx = Some(rx);
                 self.drive_status = DriveStatus::Running;
+                remember_recent(&mut self.user_state.recent_cars, &req.car_id);
+                remember_recent(&mut self.user_state.recent_tracks, &req.track_id);
                 self.user_state.last_drive = Some(req);
                 self.user_state.save();
             }
@@ -314,7 +323,7 @@ impl DesktopApp {
                     self.user_state.locale = Some(prefs.locale.code().to_string());
                     self.user_state.save();
                 }
-                UiAction::StartDrive(req) => self.start_drive(ctx, req),
+                UiAction::StartDrive(req) => self.start_drive(ctx, *req),
                 UiAction::RemoveSmartList(idx) => {
                     if idx < self.user_state.smart_lists.len() {
                         self.user_state.smart_lists.remove(idx);
@@ -373,6 +382,9 @@ impl eframe::App for DesktopApp {
             smart_lists: &smart_lists,
             drive_status: &self.drive_status,
             weathers: &self.weathers,
+            features: self.features,
+            recent_cars: &self.user_state.recent_cars,
+            recent_tracks: &self.user_state.recent_tracks,
             last_drive: self.user_state.last_drive.as_ref(),
             driver_name: &self.driver.0,
             nationality: &self.driver.1,
@@ -383,4 +395,12 @@ impl eframe::App for DesktopApp {
             .update(ctx, &snap, |path| self.thumbs.get_or_request(path));
         self.handle_actions(ctx, actions);
     }
+}
+
+/// Move `id` to the front of a most-recently-used list (capped).
+fn remember_recent(list: &mut Vec<String>, id: &str) {
+    const MAX_RECENT: usize = 12;
+    list.retain(|x| x != id);
+    list.insert(0, id.to_string());
+    list.truncate(MAX_RECENT);
 }

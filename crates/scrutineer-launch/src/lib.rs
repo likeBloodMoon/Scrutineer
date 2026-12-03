@@ -13,6 +13,12 @@ use std::time::SystemTime;
 
 use serde::{Deserialize, Serialize};
 
+pub mod conditions;
+pub use conditions::{
+    GameFeatures, WEATHER_KINDS, WeatherGroup, WeatherKind, WeatherPreset, detect_features,
+    list_weather_presets, preset_for_type, road_temperature, weather_kind,
+};
+
 /// Assetto Corsa's Steam app ID, passed to `acs.exe` so the Steam API initialises
 /// the same way as when Steam starts the game itself.
 pub const AC_STEAM_APP_ID: &str = "244210";
@@ -41,6 +47,50 @@ impl SessionMode {
     }
 }
 
+/// Starting track surface, from AC's `cfg/templates/tracks.ini`.
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TrackGrip {
+    Dusty,
+    Old,
+    Slow,
+    Green,
+    Fast,
+    /// Full rubber, no randomness: the usual choice for hotlapping.
+    #[default]
+    Optimum,
+}
+
+impl TrackGrip {
+    pub const ALL: [Self; 6] = [
+        Self::Optimum,
+        Self::Fast,
+        Self::Green,
+        Self::Slow,
+        Self::Old,
+        Self::Dusty,
+    ];
+
+    /// `(SESSION_START, RANDOMNESS, LAP_GAIN, SESSION_TRANSFER)`.
+    pub fn dynamic_track(self) -> (u32, u32, u32, u32) {
+        match self {
+            Self::Dusty => (86, 1, 30, 50),
+            Self::Old => (89, 3, 50, 80),
+            Self::Slow => (96, 1, 300, 80),
+            Self::Green => (95, 2, 132, 90),
+            Self::Fast => (98, 2, 700, 80),
+            Self::Optimum => (100, 0, 1, 100),
+        }
+    }
+
+    /// Grip at the start of the session, in percent.
+    pub fn start_grip(self) -> u32 {
+        self.dynamic_track().0
+    }
+}
+
+/// Weather controller ID for Peter Boese's Pure (`extension/weather-controllers/pureCtrl`).
+pub const PURE_CONTROLLER: &str = "pureCtrl";
+
 /// Everything needed to start one offline session.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct DriveRequest {
@@ -56,11 +106,23 @@ pub struct DriveRequest {
     pub opponents: u32,
     /// AI strength, 70–100.
     pub ai_level: u32,
-    /// Minutes after midnight, 08:00–18:00 (AC's supported daylight range).
+    /// Minutes after midnight. Vanilla AC renders 08:00–18:00; with CSP's
+    /// `CONDITIONS_24H` any time works.
     pub time_of_day_min: u32,
     /// Folder name under `content/weather`.
     pub weather: String,
+    /// CSP WeatherFX weather type (`__CM_WEATHER_TYPE`); `None` uses the preset as is.
+    #[serde(default)]
+    pub weather_type: Option<i32>,
+    /// CSP weather controller (`__CM_WEATHER_CONTROLLER`), e.g. [`PURE_CONTROLLER`].
+    #[serde(default)]
+    pub weather_controller: Option<String>,
     pub ambient_c: i32,
+    /// Road temperature; `None` derives it from time, air temperature and weather.
+    #[serde(default)]
+    pub road_c: Option<i32>,
+    #[serde(default)]
+    pub grip: TrackGrip,
     pub driver_name: String,
     pub nationality: String,
     /// Opponent skins, chosen by the caller from the car's installed skins.
@@ -81,7 +143,11 @@ impl Default for DriveRequest {
             ai_level: 95,
             time_of_day_min: 13 * 60,
             weather: "3_clear".into(),
+            weather_type: None,
+            weather_controller: None,
             ambient_c: 24,
+            road_c: None,
+            grip: TrackGrip::default(),
             driver_name: "Player".into(),
             nationality: String::new(),
             opponent_skins: Vec::new(),
@@ -95,8 +161,13 @@ pub const TIME_MAX: u32 = 18 * 60;
 
 /// AC's `SUN_ANGLE`: 0° at 13:00, 16° per hour (−80° at 08:00, +80° at 18:00).
 pub fn sun_angle(time_of_day_min: u32) -> f32 {
-    let t = time_of_day_min.clamp(TIME_MIN, TIME_MAX) as f32 / 60.0;
-    (t - 13.0) * 16.0
+    unclamped_sun_angle(time_of_day_min.clamp(TIME_MIN, TIME_MAX))
+}
+
+/// The same angle for any time of day (`__CM_UNCLAMPED_SUN_ANGLE`, read by CSP for
+/// night sessions; vanilla AC ignores it and uses the clamped `SUN_ANGLE`).
+pub fn unclamped_sun_angle(time_of_day_min: u32) -> f32 {
+    ((time_of_day_min % (24 * 60)) as f32 / 60.0 - 13.0) * 16.0
 }
 
 /// Render the full `race.ini` for a request.
@@ -191,23 +262,35 @@ pub fn race_ini(req: &DriveRequest) -> String {
     }
     section("SESSION_0", &session_kv);
 
-    section(
-        "LIGHTING",
-        &[
-            (
-                "SUN_ANGLE",
-                format!("{:.2}", sun_angle(req.time_of_day_min)),
-            ),
-            ("TIME_MULT", "1.0".into()),
-            ("CLOUD_SPEED", "0.200".into()),
-        ],
-    );
+    // CSP reads its extra keys from [LIGHTING], where Content Manager writes them too.
+    let mut lighting = vec![
+        (
+            "SUN_ANGLE",
+            format!("{:.2}", sun_angle(req.time_of_day_min)),
+        ),
+        ("TIME_MULT", "1.0".into()),
+        ("CLOUD_SPEED", "0.200".into()),
+        (
+            "__CM_UNCLAMPED_SUN_ANGLE",
+            format!("{:.2}", unclamped_sun_angle(req.time_of_day_min)),
+        ),
+    ];
+    if let Some(t) = req.weather_type {
+        lighting.push(("__CM_WEATHER_TYPE", t.to_string()));
+    }
+    if let Some(c) = req.weather_controller.as_deref().filter(|c| !c.is_empty()) {
+        lighting.push(("__CM_WEATHER_CONTROLLER", c.to_string()));
+    }
+    section("LIGHTING", &lighting);
     section("WEATHER", &[("NAME", req.weather.clone())]);
+    let road = req.road_c.unwrap_or_else(|| {
+        road_temperature(req.time_of_day_min, req.ambient_c as f32, 1.0).round() as i32
+    });
     section(
         "TEMPERATURE",
         &[
             ("AMBIENT", req.ambient_c.to_string()),
-            ("ROAD", road_temperature(req.ambient_c).to_string()),
+            ("ROAD", road.to_string()),
         ],
     );
     section(
@@ -218,13 +301,14 @@ pub fn race_ini(req: &DriveRequest) -> String {
             ("DIRECTION_DEG", "0".into()),
         ],
     );
+    let (start, randomness, lap_gain, transfer) = req.grip.dynamic_track();
     section(
         "DYNAMIC_TRACK",
         &[
-            ("SESSION_START", "95".into()),
-            ("RANDOMNESS", "2".into()),
-            ("LAP_GAIN", "10".into()),
-            ("SESSION_TRANSFER", "90".into()),
+            ("SESSION_START", start.to_string()),
+            ("RANDOMNESS", randomness.to_string()),
+            ("LAP_GAIN", lap_gain.to_string()),
+            ("SESSION_TRANSFER", transfer.to_string()),
         ],
     );
     section(
@@ -247,11 +331,6 @@ pub fn race_ini(req: &DriveRequest) -> String {
         ],
     );
     s
-}
-
-/// Simple daytime road-temperature estimate: asphalt runs warmer than the air.
-fn road_temperature(ambient_c: i32) -> i32 {
-    ambient_c + (ambient_c / 4).clamp(0, 10)
 }
 
 /// `cfg/race.ini` inside the AC Documents folder.
@@ -537,6 +616,45 @@ mod tests {
         assert_eq!(sun_angle(12 * 60), -16.0);
         assert_eq!(sun_angle(8 * 60), -80.0);
         assert_eq!(sun_angle(23 * 60), 80.0);
+        assert_eq!(unclamped_sun_angle(22 * 60), 144.0);
+        assert_eq!(unclamped_sun_angle(5 * 60), -128.0);
+    }
+
+    #[test]
+    fn csp_conditions_and_grip_are_written() {
+        let mut r = req();
+        r.time_of_day_min = 21 * 60;
+        r.weather = "sol_35_rain".into();
+        r.weather_type = Some(7);
+        r.weather_controller = Some(PURE_CONTROLLER.into());
+        r.road_c = Some(18);
+        r.grip = TrackGrip::Green;
+        let ini = race_ini(&r);
+        assert_eq!(ini_value(&ini, "LIGHTING", "SUN_ANGLE"), Some("80.00"));
+        assert_eq!(
+            ini_value(&ini, "LIGHTING", "__CM_UNCLAMPED_SUN_ANGLE"),
+            Some("128.00")
+        );
+        assert_eq!(ini_value(&ini, "LIGHTING", "__CM_WEATHER_TYPE"), Some("7"));
+        assert_eq!(
+            ini_value(&ini, "LIGHTING", "__CM_WEATHER_CONTROLLER"),
+            Some("pureCtrl")
+        );
+        assert_eq!(ini_value(&ini, "TEMPERATURE", "ROAD"), Some("18"));
+        assert_eq!(
+            ini_value(&ini, "DYNAMIC_TRACK", "SESSION_START"),
+            Some("95")
+        );
+        assert_eq!(ini_value(&ini, "DYNAMIC_TRACK", "LAP_GAIN"), Some("132"));
+
+        // Vanilla request: no CSP weather keys.
+        let plain = race_ini(&req());
+        assert!(ini_value(&plain, "LIGHTING", "__CM_WEATHER_TYPE").is_none());
+        assert!(ini_value(&plain, "LIGHTING", "__CM_WEATHER_CONTROLLER").is_none());
+        assert_eq!(
+            ini_value(&plain, "DYNAMIC_TRACK", "SESSION_START"),
+            Some("100")
+        );
     }
 
     #[test]
