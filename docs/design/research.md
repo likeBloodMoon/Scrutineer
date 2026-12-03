@@ -60,14 +60,14 @@ This document benchmarks the six reference tools and ecosystems that define expe
 
 **Sources:**
 - [Assetto Corsa EVO Mods in 2026 (simracingcockpit.gg)](https://simracingcockpit.gg/assetto-corsa-evo-mods/)
-- [EvoForge Patreon (Jésus Triste)](https://www.patreon.com/EvoForge) *(update posts hosted on Patreon; specific post permalink could not be fetched directly)*
+- [EvoForge Patreon update post](https://www.patreon.com/posts/165830102)
 
 ### What works
 - **Dedicated EVO track/mod installation and AC1-to-EVO conversion tooling** ([simracingcockpit.gg EVO mods guide](https://simracingcockpit.gg/assetto-corsa-evo-mods/)).
-- **Restore-original option:** EvoForge's Patreon update notes describe an option to restore the original `content.kspkg` archive after patching ([EvoForge Patreon](https://www.patreon.com/EvoForge)).
+- **Restore-original option:** EvoForge's Patreon update notes describe an option to restore the original `content.kspkg` archive after patching ([EvoForge Patreon post](https://www.patreon.com/posts/165830102)).
 
 ### What doesn't work & user friction points
-1. **Core-archive patching for EVO tracks:** Installing EVO track mods requires patching `content.kspkg` ([EvoForge Patreon](https://www.patreon.com/EvoForge)), which — even with a restore-original option — modifies a core game archive that Early Access updates can overwrite or break.
+1. **Core-archive patching for EVO tracks:** Installing EVO track mods requires patching `content.kspkg` ([EvoForge Patreon post](https://www.patreon.com/posts/165830102)), which — even with a restore-original option — modifies a core game archive that Early Access updates can overwrite or break.
 2. **Windows-only specialist utility** rather than a unified AC1 + EVO library manager ([simracingcockpit.gg EVO mods guide](https://simracingcockpit.gg/assetto-corsa-evo-mods/)).
 
 ### How Scrutineer's design addresses this
@@ -144,5 +144,5 @@ This document benchmarks the six reference tools and ecosystems that define expe
 | CM's dense nested settings feel overwhelming | *(unverified)* | 6 flat sidebar sections, max 2 levels deep, global `Ctrl+K` command palette |
 | High-DPI blurry fonts & text clipping in CM | *(unverified)* | Bundled Inter font (full Latin Extended for HU/SR/DE), clean at 75%–200% scale |
 | Separate Fullscreen mode for controllers and manual mapping/layout overhead | [Playnite Controller Support Manual](https://api.playnite.link/docs/manual/gettingStarted/playniteFullscreenMode.html#controller-support), [Heroic Wiki](https://github.com/Heroic-Games-Launcher/HeroicGamesLauncher/wiki/Gamepad-Navigation) | One unified mouse + keyboard + `gilrs` gamepad UI tested at 1280×800 |
-| Separate Windows-only tools for AC1 and EVO; `content.kspkg` patching for EVO tracks | [simracingcockpit.gg EVO guide](https://simracingcockpit.gg/assetto-corsa-evo-mods/), [EvoForge Patreon](https://www.patreon.com/EvoForge) | Single app for AC1 + EVO `.kspkg` cars; explicit UI note that EVO tracks are out of scope |
+| Separate Windows-only tools for AC1 and EVO; `content.kspkg` patching for EVO tracks | [simracingcockpit.gg EVO guide](https://simracingcockpit.gg/assetto-corsa-evo-mods/), [EvoForge Patreon post](https://www.patreon.com/posts/165830102) | Single app for AC1 + EVO `.kspkg` cars; explicit UI note that EVO tracks are out of scope |
 | Heavier non-native launcher stacks | [Assertion on OverTake](https://www.overtake.gg/downloads/dev-assertion-new-launcher-of-assetto-corsa-compatible-csp.61606/), [Serein Discord benchmark](https://github.com/ViceVerse-cz/Serein#measured-performance-vs-official-discord) | Native `egui`/`eframe` targeting < 500 ms window visible, 60 fps scrolling over 5,000 cars, near-0% idle CPU |
