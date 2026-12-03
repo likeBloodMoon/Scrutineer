@@ -13,7 +13,7 @@ use scrutineer_content::{
 
 use crate::components::{
     ButtonVariant, StatusKind, button, callout, debug_hud, empty_state, error_state, filter_chip,
-    paint_focus_ring, search_bar, sidebar_nav_item, skeleton_card, status_badge, status_bar,
+    paint_focus_ring, search_bar, sidebar_nav_item_with, skeleton_card, status_badge, status_bar,
 };
 use crate::copy::{txt, txtf};
 use crate::filters::{
@@ -467,6 +467,7 @@ impl ScrutineerUi {
 
         let p = Palette::for_mode(self.theme_mode);
         let motion = Motion::new(self.reduce_motion);
+        crate::motion::set_reduced(ctx, self.reduce_motion);
 
         // Global F12 debug HUD & ? shortcut help & Ctrl+K command palette
         let search_id = Id::new("library_search_input");
@@ -550,17 +551,44 @@ impl ScrutineerUi {
                 );
                 ui.add_space(Spacing::LG);
 
+                // One indicator glides between items; painted under them via a placeholder.
+                let indicator_bg = ui.painter().add(egui::Shape::Noop);
+                let indicator_bar = ui.painter().add(egui::Shape::Noop);
                 for sec in Section::ALL {
-                    if sidebar_nav_item(
+                    let resp = sidebar_nav_item_with(
                         ui,
                         &p,
                         motion,
                         txt(sec.msg_id()),
                         None,
                         self.section == sec,
-                    )
-                    .clicked()
-                    {
+                        false,
+                    );
+                    if self.section == sec {
+                        let r = crate::motion::glide_rect(
+                            ctx,
+                            Id::new("sidebar_indicator"),
+                            resp.rect,
+                            crate::motion::GLIDE,
+                        );
+                        ui.painter().set(
+                            indicator_bg,
+                            egui::Shape::rect_filled(
+                                r,
+                                CornerRadius::same(Radius::MD),
+                                p.accent_subtle,
+                            ),
+                        );
+                        let bar = Rect::from_min_size(
+                            Pos2::new(r.left(), r.top() + 6.0),
+                            Vec2::new(3.0, (r.height() - 12.0).max(0.0)),
+                        );
+                        ui.painter().set(
+                            indicator_bar,
+                            egui::Shape::rect_filled(bar, CornerRadius::same(2), p.focus_ring),
+                        );
+                    }
+                    if resp.clicked() {
                         self.section = sec;
                     }
                 }
@@ -667,7 +695,24 @@ impl ScrutineerUi {
                     .fill(p.bg_canvas)
                     .inner_margin(Margin::same(Spacing::LG as i8)),
             )
-            .show(ctx, |ui| match self.section {
+            .show(ctx, |ui| {
+                // Page change: fade in and rise a few points.
+                let t = crate::motion::appear(
+                    ctx,
+                    Id::new("page").with(self.section.index()),
+                    0.0,
+                    crate::motion::PAGE,
+                );
+                let mut child;
+                let ui: &mut Ui = if t < 1.0 {
+                    let rect = ui.max_rect().translate(crate::motion::rise(t, 14.0));
+                    child = ui.new_child(egui::UiBuilder::new().max_rect(rect));
+                    child.multiply_opacity(t);
+                    &mut child
+                } else {
+                    ui
+                };
+                match self.section {
                 Section::Library => {
                     self.show_library(ui, &p, motion, search_id, snap, &mut get_thumb, &mut actions)
                 }
@@ -713,6 +758,7 @@ impl ScrutineerUi {
                         "Manage .kspkg car mods from Saved Games/ACE/mods once Phase 6 begins.",
                         None,
                     );
+                }
                 }
             });
 

@@ -32,6 +32,7 @@ use super::{
 use crate::components::{StatusKind, callout, filter_chip, paint_focus_ring};
 use crate::copy::{txt, txtf};
 use crate::fonts::semibold_family;
+use crate::motion;
 use crate::theme::{Motion, Palette, Radius, Spacing, TypeScale};
 
 mod action_bar;
@@ -337,6 +338,68 @@ fn paint_fitted(painter: &Painter, rect: Rect, tex: &TextureHandle, tint: Color3
         Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
         tint,
     );
+}
+
+/// Hover lift: raises `rect` by up to `height` points while hovered and paints a soft
+/// shadow under it. Returns the rect to paint the card in.
+fn lift(ui: &Ui, id: Id, resp: &Response, rect: Rect, height: f32, rounding: CornerRadius) -> Rect {
+    let h = motion::glide(
+        ui.ctx(),
+        id.with("lift"),
+        if resp.hovered() { 1.0 } else { 0.0 },
+        0.18,
+    );
+    let lifted = rect.translate(Vec2::new(0.0, -height * h));
+    if h > 0.01 {
+        let shadow = egui::epaint::Shadow {
+            offset: [0, (2.0 + 6.0 * h) as i8],
+            blur: (4.0 + 18.0 * h) as u8,
+            spread: 0,
+            color: Color32::from_black_alpha((90.0 * h) as u8),
+        };
+        ui.painter().add(shadow.as_shape(lifted, rounding));
+    }
+    lifted
+}
+
+/// Paint `tex` filling `rect`, crossfading from the previous picture when it changes
+/// and zooming in slowly (Ken Burns) while `zoom` is true.
+fn paint_living_image(
+    ui: &Ui,
+    p: &Palette,
+    id: Id,
+    rect: Rect,
+    rounding: CornerRadius,
+    tex: Option<&TextureHandle>,
+    zoom: bool,
+) {
+    let ctx = ui.ctx();
+    ui.painter().rect_filled(rect, rounding, p.bg_elevated);
+    let z = motion::glide_with(
+        ctx,
+        id.with("zoom"),
+        if zoom { 1.0 } else { 0.0 },
+        if zoom { 2.4 } else { 0.6 },
+        motion::ease_in_out_cubic,
+    );
+    let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)).shrink(0.03 * z);
+    let (previous, current, t) =
+        motion::crossfade(ctx, id.with("xf"), tex.cloned(), motion::CROSSFADE);
+    let draw = |tex: &TextureHandle, alpha: f32| {
+        let a = (alpha.clamp(0.0, 1.0) * 255.0) as u8;
+        egui::Image::new(tex)
+            .uv(uv)
+            .fit_to_exact_size(rect.size())
+            .corner_radius(rounding)
+            .tint(Color32::from_rgba_unmultiplied(255, 255, 255, a))
+            .paint_at(ui, rect);
+    };
+    if let Some(Some(prev)) = &previous {
+        draw(prev, 1.0);
+    }
+    if let Some(cur) = &current {
+        draw(cur, if previous.is_some() { t } else { 1.0 });
+    }
 }
 
 fn lerp_color(a: Color32, b: Color32, t: f32) -> Color32 {

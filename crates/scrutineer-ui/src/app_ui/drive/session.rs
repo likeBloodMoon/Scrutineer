@@ -62,6 +62,9 @@ impl ScrutineerUi {
         let seg_w = ((w - 2.0 * Spacing::SM) / 3.0).floor();
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = Spacing::SM;
+            // One highlight that glides between the cards: fill under them, ring on top.
+            let pill_fill = ui.painter().add(Shape::Noop);
+            let mut active_rect = None;
             for (mode, key, desc) in [
                 (
                     SessionMode::Practice,
@@ -78,21 +81,25 @@ impl ScrutineerUi {
                 let (rect, resp) = ui.allocate_exact_size(Vec2::new(seg_w, 60.0), Sense::click());
                 let active = self.drive_form.mode == mode;
                 let rounding = CornerRadius::same(Radius::LG);
-                let fill = if active {
-                    p.accent_subtle
-                } else if resp.hovered() {
-                    p.bg_elevated
-                } else {
-                    p.bg_canvas
-                };
-                let stroke = if active {
-                    Stroke::new(1.5, p.focus_ring)
-                } else {
-                    Stroke::new(1.0, p.border_subtle)
-                };
-                ui.painter().rect_filled(rect, rounding, fill);
-                ui.painter()
-                    .rect_stroke(rect, rounding, stroke, StrokeKind::Inside);
+                if active {
+                    active_rect = Some(rect);
+                }
+                let hover = motion::glide(
+                    ui.ctx(),
+                    resp.id.with("hover"),
+                    if resp.hovered() && !active { 1.0 } else { 0.0 },
+                    0.15,
+                );
+                if hover > 0.01 {
+                    ui.painter()
+                        .rect_filled(rect, rounding, p.bg_elevated.gamma_multiply(hover));
+                }
+                ui.painter().rect_stroke(
+                    rect,
+                    rounding,
+                    Stroke::new(1.0, p.border_subtle),
+                    StrokeKind::Inside,
+                );
                 // Radio dot.
                 let dot = Pos2::new(rect.right() - 18.0, rect.top() + 20.0);
                 ui.painter().circle_stroke(
@@ -107,8 +114,15 @@ impl ScrutineerUi {
                         },
                     ),
                 );
-                if active {
-                    ui.painter().circle_filled(dot, 4.0, p.focus_ring);
+                let fill = motion::glide_with(
+                    ui.ctx(),
+                    resp.id.with("dot"),
+                    if active { 1.0 } else { 0.0 },
+                    motion::GLIDE,
+                    motion::ease_out_back,
+                );
+                if fill > 0.01 {
+                    ui.painter().circle_filled(dot, 4.0 * fill, p.focus_ring);
                 }
                 let text_w = rect.width() - 48.0;
                 let title = one_line(
@@ -138,6 +152,19 @@ impl ScrutineerUi {
                 if resp.clicked() {
                     self.drive_form.mode = mode;
                 }
+            }
+            if let Some(target) = active_rect {
+                let r =
+                    motion::glide_rect(ui.ctx(), Id::new("drive_mode_pill"), target, motion::GLIDE);
+                let rounding = CornerRadius::same(Radius::LG);
+                ui.painter()
+                    .set(pill_fill, Shape::rect_filled(r, rounding, p.accent_subtle));
+                ui.painter().rect_stroke(
+                    r,
+                    rounding,
+                    Stroke::new(1.5, p.focus_ring),
+                    StrokeKind::Inside,
+                );
             }
         });
     }

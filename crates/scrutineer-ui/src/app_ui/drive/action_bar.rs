@@ -29,15 +29,77 @@ impl ScrutineerUi {
         // Drive button (right).
         let btn = Rect::from_min_max(Pos2::new(inner.right() - 184.0, inner.top()), inner.max);
         let resp = ui.interact(btn, Id::new("drive_start"), Sense::click());
+        let ctx = ui.ctx().clone();
+        let btn_radius = CornerRadius::same(Radius::MD);
+        let hover = motion::glide(
+            &ctx,
+            Id::new("drive_btn_hover"),
+            if ready && resp.hovered() { 1.0 } else { 0.0 },
+            0.18,
+        );
+        // Pressed: sink slightly.
+        let press = motion::glide(
+            &ctx,
+            Id::new("drive_btn_press"),
+            if ready && resp.is_pointer_button_down_on() {
+                1.0
+            } else {
+                0.0
+            },
+            0.08,
+        );
+        let btn = btn.shrink(2.0 * press);
         let fill = if !ready {
             p.bg_elevated
-        } else if resp.hovered() {
-            p.accent_fill_hover
         } else {
-            p.accent_fill
+            lerp_color(p.accent_fill, p.accent_fill_hover, hover)
         };
-        ui.painter()
-            .rect_filled(btn, CornerRadius::same(Radius::MD), fill);
+        if ready {
+            // Accent glow that grows on hover.
+            let glow = egui::epaint::Shadow {
+                offset: [0, (3.0 + 3.0 * hover) as i8],
+                blur: (10.0 + 16.0 * hover) as u8,
+                spread: 0,
+                color: p.accent_fill.gamma_multiply(0.22 + 0.33 * hover),
+            };
+            ui.painter().add(glow.as_shape(btn, btn_radius));
+        }
+        ui.painter().rect_filled(btn, btn_radius, fill);
+        if ready && hover > 0.01 {
+            // A soft band of light sweeping across while hovered.
+            let period = 1.8;
+            let phase = (motion::clock(&ctx) % period) / period;
+            let band_w = btn.width() * 0.35;
+            let x = btn.left() - band_w + phase * (btn.width() + 2.0 * band_w);
+            let clip = ui.painter().with_clip_rect(btn.shrink(1.0));
+            let mut mesh = egui::Mesh::default();
+            let a = (46.0 * hover) as u8;
+            let edge = Color32::TRANSPARENT;
+            let mid = Color32::from_white_alpha(a);
+            let skew = btn.height() * 0.35;
+            for (dx, c) in [(0.0, edge), (band_w * 0.5, mid), (band_w, edge)] {
+                mesh.colored_vertex(Pos2::new(x + dx + skew, btn.top()), c);
+                mesh.colored_vertex(Pos2::new(x + dx - skew, btn.bottom()), c);
+            }
+            for i in [0u32, 2] {
+                mesh.add_triangle(i, i + 1, i + 2);
+                mesh.add_triangle(i + 1, i + 2, i + 3);
+            }
+            clip.add(Shape::mesh(mesh));
+            ctx.request_repaint();
+        }
+        if running {
+            // Live "in game" pulse, refreshed at a gentle rate while the game runs.
+            let pulse = 0.5 + 0.5 * (motion::clock(&ctx) * 3.2).sin();
+            let dot = Pos2::new(btn.left() + 24.0, btn.center().y);
+            ui.painter().circle_filled(
+                dot,
+                5.0 + 5.0 * pulse,
+                p.status_success.gamma_multiply(0.35 * (1.0 - pulse)),
+            );
+            ui.painter().circle_filled(dot, 5.0, p.status_success);
+            ctx.request_repaint_after(std::time::Duration::from_millis(33));
+        }
         let label = if running {
             txt("drive-in-game")
         } else {

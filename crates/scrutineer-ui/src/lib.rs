@@ -5,6 +5,7 @@ pub mod dyno;
 pub mod filters;
 pub mod fonts;
 pub mod gamepad;
+pub mod motion;
 pub mod specs;
 pub mod theme;
 

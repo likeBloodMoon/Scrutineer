@@ -135,14 +135,34 @@ impl ScrutineerUi {
                     .auto_shrink([false; 2])
                     .max_height(grid_h)
                     .show_rows(ui, card_h, rows, |ui, range| {
+                        let first_row = range.start;
                         for row in range {
                             ui.horizontal(|ui| {
                                 ui.spacing_mut().item_spacing.x = gap;
-                                for &idx in picker.results.iter().skip(row * cols).take(cols) {
+                                for (col, &idx) in picker
+                                    .results
+                                    .iter()
+                                    .skip(row * cols)
+                                    .take(cols)
+                                    .enumerate()
+                                {
                                     let (rect, resp) = ui.allocate_exact_size(
                                         Vec2::new(card_w, card_h),
                                         Sense::click(),
                                     );
+                                    // Cards rise in row by row, left to right.
+                                    let order = (row - first_row) * 2 + col;
+                                    let t = motion::appear(
+                                        ui.ctx(),
+                                        Id::new(("pick_reveal", picker.kind == PickKind::Car, idx)),
+                                        motion::STAGGER * order as f32,
+                                        motion::APPEAR,
+                                    );
+                                    let mut card_ui =
+                                        ui.new_child(egui::UiBuilder::new().max_rect(rect));
+                                    card_ui.multiply_opacity(t);
+                                    let ui = &mut card_ui;
+                                    let rect = rect.translate(motion::rise(t, 18.0));
                                     let entry = picker_entry(snap, picker.kind, idx);
                                     let current = match picker.kind {
                                         PickKind::Car => snap.cars[idx].id == current_car,
@@ -371,6 +391,7 @@ pub(super) fn picker_card(
     current: bool,
 ) {
     let rounding = CornerRadius::same(Radius::LG);
+    let rect = lift(ui, Id::new(("pick_lift", key)), resp, rect, 3.0, rounding);
     let bg = if resp.hovered() {
         p.bg_elevated
     } else {

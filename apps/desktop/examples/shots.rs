@@ -24,6 +24,8 @@
 //! | `key NAME`            | press a key, e.g. `Enter`, `Escape`, `ctrl+K`, `ArrowDown` |
 //! | `wait N`              | run N frames                                              |
 //! | `shot NAME`           | settle (thumbnails loaded) and save `NAME.png`            |
+//! | `snap NAME`           | save `NAME.png` right now (for animation frames)          |
+//! | `motion on\|off`      | play animations (off by default, for stable shots)       |
 
 #[allow(dead_code)]
 #[path = "../src/state.rs"]
@@ -70,6 +72,8 @@ enum Step {
     Key(Modifiers, Key),
     Wait(u32),
     Shot(String),
+    Snap(String),
+    Motion(bool),
 }
 
 fn parse_scenario(src: &str) -> Result<Vec<Step>, String> {
@@ -111,6 +115,12 @@ fn parse_scenario(src: &str) -> Result<Vec<Step>, String> {
             }
             ("wait", [n]) => Step::Wait(*n as u32),
             ("shot", _) if !rest.is_empty() => Step::Shot(rest.to_string()),
+            ("snap", _) if !rest.is_empty() => Step::Snap(rest.to_string()),
+            ("motion", _) => Step::Motion(match rest {
+                "on" => true,
+                "off" => false,
+                _ => return Err(err("motion must be on or off")),
+            }),
             _ => return Err(err("bad command")),
         };
         steps.push(step);
@@ -318,6 +328,9 @@ struct ShotApp {
     pending_shot: Option<String>,
     saved: Vec<PathBuf>,
     closing: bool,
+    /// Virtual clock: exactly 1/60 s per frame, so animation frames are reproducible
+    /// however long a screenshot takes.
+    clock: f64,
 }
 
 impl ShotApp {
@@ -348,6 +361,7 @@ impl ShotApp {
             pending_shot: None,
             saved: Vec::new(),
             closing: false,
+            clock: 0.0,
         }
     }
 
@@ -429,6 +443,12 @@ impl ShotApp {
                 self.pending_shot = Some(name);
                 self.phase = Phase::Settle { quiet: 0, total: 0 };
             }
+            Step::Snap(name) => {
+                self.pending_shot = Some(name);
+                ctx.send_viewport_cmd(ViewportCommand::Screenshot(UserData::default()));
+                self.phase = Phase::Capturing;
+            }
+            Step::Motion(on) => self.ui.reduce_motion = !on,
         }
     }
 
@@ -532,6 +552,9 @@ impl ShotApp {
 
 impl eframe::App for ShotApp {
     fn raw_input_hook(&mut self, _ctx: &egui::Context, raw_input: &mut RawInput) {
+        self.clock += 1.0 / 60.0;
+        raw_input.time = Some(self.clock);
+        raw_input.predicted_dt = 1.0 / 60.0;
         if let Some(events) = self.pending_events.pop_front() {
             raw_input.events.extend(events);
         } else {

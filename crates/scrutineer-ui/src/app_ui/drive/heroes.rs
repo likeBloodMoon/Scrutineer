@@ -355,7 +355,17 @@ pub(super) fn hero_card(
         resp.hovered() || resp.has_focus(),
         motion.fast(),
     );
-    paint_image_or_placeholder(ui, p, motion, id, rect, rounding, tex);
+    let _ = motion;
+    let rect = lift(ui, resp.id, resp, rect, 3.0, rounding);
+    paint_living_image(
+        ui,
+        p,
+        resp.id,
+        rect,
+        rounding,
+        tex,
+        resp.hovered() || resp.has_focus(),
+    );
     let painter = ui.painter().clone();
     if resp.hovered() {
         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);

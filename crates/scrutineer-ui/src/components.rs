@@ -169,16 +169,32 @@ pub fn sidebar_nav_item(
     count: Option<usize>,
     active: bool,
 ) -> Response {
+    sidebar_nav_item_with(ui, p, motion, label, count, active, true)
+}
+
+/// [`sidebar_nav_item`]; with `paint_indicator = false` the caller draws the active
+/// background and bar itself (e.g. one indicator that glides between items).
+pub fn sidebar_nav_item_with(
+    ui: &mut Ui,
+    p: &Palette,
+    motion: Motion,
+    label: &str,
+    count: Option<usize>,
+    active: bool,
+    paint_indicator: bool,
+) -> Response {
     let size = Vec2::new(ui.available_width(), 34.0);
     let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
 
     let hover_t = ui
         .ctx()
         .animate_bool_with_time(resp.id.with("h"), resp.hovered(), motion.fast());
-    let bg = if active {
+    let bg = if active && paint_indicator {
         p.accent_subtle
+    } else if active {
+        Color32::TRANSPARENT
     } else if hover_t > 0.01 {
-        p.bg_elevated
+        p.bg_elevated.gamma_multiply(hover_t)
     } else {
         Color32::TRANSPARENT
     };
@@ -186,7 +202,7 @@ pub fn sidebar_nav_item(
     ui.painter()
         .rect_filled(rect, CornerRadius::same(Radius::MD), bg);
 
-    if active {
+    if active && paint_indicator {
         let bar = Rect::from_min_size(
             Pos2::new(rect.left(), rect.top() + 6.0),
             Vec2::new(3.0, rect.height() - 12.0),

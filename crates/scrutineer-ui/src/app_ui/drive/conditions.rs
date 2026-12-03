@@ -65,7 +65,14 @@ impl ScrutineerUi {
             Stroke::new(r, p.bg_surface),
             StrokeKind::Inside,
         );
-        let sx = to_x(t.clamp(lo, hi));
+        // The sun glides to presets and keyboard steps, but follows the pointer exactly.
+        let shown = motion::glide(
+            ui.ctx(),
+            Id::new("drive_sun"),
+            t.clamp(lo, hi) as f32,
+            if resp.dragged() { 0.0 } else { 0.5 },
+        );
+        let sx = rect.left() + (shown - lo as f32) / (hi - lo) as f32 * rect.width();
         let night = !(7 * 60 + 15..=18 * 60 + 45).contains(&t);
         painter.line_segment(
             [
@@ -86,6 +93,21 @@ impl ScrutineerUi {
             )
         };
         let sun_at = Pos2::new(sx, rect.center().y);
+        let glow = motion::glide(
+            ui.ctx(),
+            Id::new("drive_sun_glow"),
+            if resp.hovered() || resp.dragged() {
+                1.0
+            } else {
+                0.0
+            },
+            0.2,
+        );
+        painter.circle_filled(
+            sun_at,
+            14.0 + 6.0 * glow,
+            body.gamma_multiply(0.18 + 0.17 * glow),
+        );
         painter.circle_filled(sun_at, 10.0, body);
         painter.circle_stroke(sun_at, 10.0, Stroke::new(2.0, rim));
         if resp.has_focus() {
