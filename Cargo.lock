@@ -2053,6 +2053,8 @@ dependencies = [
  "image",
  "scrutineer-content",
  "scrutineer-paths",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

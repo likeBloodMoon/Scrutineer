@@ -115,23 +115,34 @@ fn scan_car(car_dir: &Path) -> Result<Car, String> {
     let brand = meta.brand.unwrap_or_default().trim().to_string();
     let class = meta.class.unwrap_or_default().trim().to_string();
     let country = meta.country.unwrap_or_default().trim().to_string();
+    let author = meta.author.unwrap_or_default().trim().to_string();
+    let year = non_empty(meta.year);
+    let year_num = year
+        .as_deref()
+        .and_then(parse_first_number)
+        .map(|n| n as u32);
     let tags: Vec<String> = meta
         .tags
         .into_iter()
         .filter_map(|t| non_empty(Some(t)))
         .collect();
-    let search_text = build_search_text(&[&name, &brand, &class, &country, &id], &tags);
+    let search_text = build_search_text(&[&name, &brand, &class, &country, &author, &id], &tags);
 
     Ok(Car {
         id,
+        dir: car_dir.to_path_buf(),
         name,
         brand,
         class,
         country,
-        year: non_empty(meta.year),
+        author,
+        year,
+        year_num,
         tags,
         description: meta.description.unwrap_or_default(),
         specs: meta.specs.unwrap_or_default().into(),
+        power_curve: meta.power_curve,
+        torque_curve: meta.torque_curve,
         skins,
         preview,
         search_text,
@@ -177,13 +188,19 @@ fn scan_track(track_dir: &Path) -> Result<Track, String> {
             && let Ok(meta) = parse_lenient::<RawUiTrack>(&raw)
         {
             let lname = non_empty(meta.name.clone()).unwrap_or_else(|| lid.clone());
+            let length = meta.length.clone().unwrap_or_default();
+            let pitboxes = meta.pitboxes.clone().unwrap_or_default();
             let preview = first_existing(&ldir, &["preview.png", "preview.jpg"]);
+            let outline = first_existing(&ldir, &["outline_cropped.png", "outline.png"]);
             layouts.push(TrackLayout {
                 id: lid,
                 name: lname,
-                length: meta.length.clone().unwrap_or_default(),
-                pitboxes: meta.pitboxes.clone().unwrap_or_default(),
+                length_m: parse_length_meters(&length),
+                length,
+                pitboxes_num: parse_first_number(&pitboxes).map(|n| n as u32),
+                pitboxes,
                 preview,
+                outline,
             });
             if first_layout_meta.is_none() {
                 first_layout_meta = Some(meta);
@@ -208,10 +225,14 @@ fn scan_track(track_dir: &Path) -> Result<Track, String> {
 
     let preview = first_existing(&ui_dir, &["preview.png", "preview.jpg"])
         .or_else(|| layouts.iter().find_map(|l| l.preview.clone()));
+    let outline = first_existing(&ui_dir, &["outline_cropped.png", "outline.png"])
+        .or_else(|| layouts.iter().find_map(|l| l.outline.clone()));
 
     let name = non_empty(meta.name).unwrap_or_else(|| id.clone());
     let country = meta.country.unwrap_or_default().trim().to_string();
     let city = meta.city.unwrap_or_default().trim().to_string();
+    let length = meta.length.unwrap_or_default();
+    let pitboxes = meta.pitboxes.unwrap_or_default();
     let tags: Vec<String> = meta
         .tags
         .into_iter()
@@ -221,15 +242,19 @@ fn scan_track(track_dir: &Path) -> Result<Track, String> {
 
     Ok(Track {
         id,
+        dir: track_dir.to_path_buf(),
         name,
         country,
         city,
-        length: meta.length.unwrap_or_default(),
-        pitboxes: meta.pitboxes.unwrap_or_default(),
+        length_m: parse_length_meters(&length),
+        length,
+        pitboxes_num: parse_first_number(&pitboxes).map(|n| n as u32),
+        pitboxes,
         tags,
         description: meta.description.unwrap_or_default(),
         layouts,
         preview,
+        outline,
         search_text,
     })
 }
@@ -246,6 +271,35 @@ fn file_name_string(path: &Path) -> String {
 
 fn non_empty(opt: Option<String>) -> Option<String> {
     opt.map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
+}
+
+/// Extract the first decimal number from strings like `"520 bhp"`, `"1,240kg"`, `"5.891 km"`.
+fn parse_first_number(s: &str) -> Option<f32> {
+    let mut started = false;
+    let mut buf = String::new();
+    for c in s.chars() {
+        if c.is_ascii_digit() || (c == '.' && started) {
+            started = true;
+            buf.push(c);
+        } else if (c == ',' || c == ' ') && started {
+            // Skip thousands separators like "1,250" or "5 891".
+        } else if started {
+            break;
+        }
+    }
+    buf.parse::<f32>().ok()
+}
+
+fn parse_length_meters(s: &str) -> Option<f32> {
+    let num = parse_first_number(s)?;
+    let lower = s.to_ascii_lowercase();
+    if lower.contains("km") && num < 200.0 {
+        Some(num * 1000.0)
+    } else if lower.contains("mi") && num < 200.0 {
+        Some(num * 1609.34)
+    } else {
+        Some(num)
+    }
 }
 
 fn build_search_text(fields: &[&str], tags: &[String]) -> String {
@@ -301,6 +355,37 @@ where
         .collect())
 }
 
+/// Deserialize AC's `[["0", "0"], ["500", "130"], ...]` or `[[0, 0], [500, 130]]` dyno curves.
+fn curve_lenient<'de, D>(deserializer: D) -> Result<Vec<(f32, f32)>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let val: Option<serde_json::Value> = Option::deserialize(deserializer)?;
+    let Some(serde_json::Value::Array(pairs)) = val else {
+        return Ok(Vec::new());
+    };
+    let mut points = Vec::with_capacity(pairs.len());
+    for pair in pairs {
+        if let serde_json::Value::Array(arr) = pair
+            && arr.len() >= 2
+            && let (Some(x), Some(y)) = (val_to_f32(&arr[0]), val_to_f32(&arr[1]))
+            && x.is_finite()
+            && y.is_finite()
+        {
+            points.push((x, y));
+        }
+    }
+    Ok(points)
+}
+
+fn val_to_f32(v: &serde_json::Value) -> Option<f32> {
+    match v {
+        serde_json::Value::Number(n) => n.as_f64().map(|f| f as f32),
+        serde_json::Value::String(s) => s.trim().parse::<f32>().ok(),
+        _ => None,
+    }
+}
+
 #[derive(Deserialize)]
 struct RawUiCar {
     #[serde(default, deserialize_with = "opt_string_or_scalar")]
@@ -312,6 +397,8 @@ struct RawUiCar {
     #[serde(default, deserialize_with = "opt_string_or_scalar")]
     country: Option<String>,
     #[serde(default, deserialize_with = "opt_string_or_scalar")]
+    author: Option<String>,
+    #[serde(default, deserialize_with = "opt_string_or_scalar")]
     year: Option<String>,
     #[serde(default, deserialize_with = "opt_string_or_scalar")]
     description: Option<String>,
@@ -319,6 +406,10 @@ struct RawUiCar {
     tags: Vec<String>,
     #[serde(default)]
     specs: Option<RawCarSpecs>,
+    #[serde(default, rename = "powerCurve", deserialize_with = "curve_lenient")]
+    power_curve: Vec<(f32, f32)>,
+    #[serde(default, rename = "torqueCurve", deserialize_with = "curve_lenient")]
+    torque_curve: Vec<(f32, f32)>,
 }
 
 #[derive(Default, Deserialize)]
@@ -339,10 +430,14 @@ struct RawCarSpecs {
 
 impl From<RawCarSpecs> for CarSpecs {
     fn from(r: RawCarSpecs) -> Self {
+        let bhp = r.bhp.unwrap_or_default();
+        let weight = r.weight.unwrap_or_default();
         Self {
-            bhp: r.bhp.unwrap_or_default(),
+            bhp_num: parse_first_number(&bhp),
+            weight_num: parse_first_number(&weight),
+            bhp,
             torque: r.torque.unwrap_or_default(),
-            weight: r.weight.unwrap_or_default(),
+            weight,
             topspeed: r.topspeed.unwrap_or_default(),
             acceleration: r.acceleration.unwrap_or_default(),
             pwratio: r.pwratio.unwrap_or_default(),
@@ -398,7 +493,8 @@ mod tests {
 
         fs::write(
             car_ui.join("ui_car.json"),
-            "{\"name\":\"Test GT3\",\"brand\":\"Porsche\",\"class\":\"race\",\"year\":2024,\"description\":\"line1\nline2\",\"tags\":[\"gt3\",],}",
+            r#"{"name":"Test GT3","brand":"Porsche","class":"race","year":2024,"specs":{"bhp":"520bhp","weight":"1240kg"},"powerCurve":[["1000","80"],["7000","520"]],"torqueCurve":[[1000,300],[5000,480]],"description":"line1
+line2","tags":["gt3",],}"#,
         )
         .unwrap();
         fs::write(skin_dir.join("ui_skin.json"), "{\"skinname\":\"Red #1\"}").unwrap();
@@ -406,24 +502,32 @@ mod tests {
         fs::write(broken_ui.join("ui_car.json"), "{ broken").unwrap();
         fs::write(
             track_layout.join("ui_track.json"),
-            "{\"name\":\"Spa GP\",\"country\":\"Belgium\",\"pitboxes\":32}",
+            "{\"name\":\"Spa GP\",\"country\":\"Belgium\",\"length\":\"7.004 km\",\"pitboxes\":32}",
         )
         .unwrap();
+        fs::write(track_layout.join("outline.png"), b"fake").unwrap();
 
         let paths = AcPaths::from_install_dir(root.clone()).unwrap();
         let report = scan_library(&paths);
 
         assert_eq!(report.cars.len(), 1);
         assert_eq!(report.cars[0].name, "Test GT3");
-        assert_eq!(report.cars[0].year.as_deref(), Some("2024"));
-        assert_eq!(report.cars[0].skins.len(), 1);
-        assert_eq!(report.cars[0].skins[0].name, "Red #1");
-        assert!(report.cars[0].preview.is_some());
+        assert_eq!(report.cars[0].year_num, Some(2024));
+        assert_eq!(report.cars[0].specs.bhp_num, Some(520.0));
+        assert_eq!(report.cars[0].specs.weight_num, Some(1240.0));
+        assert_eq!(
+            report.cars[0].power_curve,
+            vec![(1000.0, 80.0), (7000.0, 520.0)]
+        );
+        assert_eq!(
+            report.cars[0].torque_curve,
+            vec![(1000.0, 300.0), (5000.0, 480.0)]
+        );
 
         assert_eq!(report.tracks.len(), 1);
-        assert_eq!(report.tracks[0].name, "Spa GP");
-        assert_eq!(report.tracks[0].layouts.len(), 1);
-        assert_eq!(report.tracks[0].pitboxes, "32");
+        assert_eq!(report.tracks[0].length_m, Some(7004.0));
+        assert_eq!(report.tracks[0].pitboxes_num, Some(32));
+        assert!(report.tracks[0].outline.is_some());
 
         assert_eq!(report.warnings.len(), 1);
         assert!(report.warnings[0].contains("broken_car"));

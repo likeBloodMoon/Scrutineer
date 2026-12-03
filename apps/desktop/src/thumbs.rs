@@ -1,13 +1,15 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::{Arc, Mutex};
 use std::thread;
 
 use eframe::egui::{ColorImage, Context, TextureHandle, TextureOptions};
 use image::imageops::FilterType;
 
-const THUMB_MAX_W: u32 = 320;
-const THUMB_MAX_H: u32 = 180;
+const THUMB_MAX_W: u32 = 480;
+const THUMB_MAX_H: u32 = 270;
+const WORKER_THREADS: usize = 2;
 
 struct DecodedThumb {
     path: PathBuf,
@@ -27,16 +29,26 @@ impl ThumbCache {
     pub fn new(ctx: Context) -> Self {
         let (req_tx, req_rx) = mpsc::channel::<PathBuf>();
         let (res_tx, res_rx) = mpsc::channel::<DecodedThumb>();
+        let shared_rx = Arc::new(Mutex::new(req_rx));
 
-        thread::spawn(move || {
-            while let Ok(path) = req_rx.recv() {
-                let image = decode_thumbnail(&path);
-                if res_tx.send(DecodedThumb { path, image }).is_err() {
-                    break;
+        for _ in 0..WORKER_THREADS {
+            let rx = Arc::clone(&shared_rx);
+            let tx = res_tx.clone();
+            let ctx_clone = ctx.clone();
+            thread::spawn(move || {
+                loop {
+                    let next = rx.lock().ok().and_then(|guard| guard.recv().ok());
+                    let Some(path) = next else {
+                        break;
+                    };
+                    let image = decode_thumbnail(&path);
+                    if tx.send(DecodedThumb { path, image }).is_err() {
+                        break;
+                    }
+                    ctx_clone.request_repaint();
                 }
-                ctx.request_repaint();
-            }
-        });
+            });
+        }
 
         Self {
             req_tx,

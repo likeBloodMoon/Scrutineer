@@ -9,3 +9,5 @@ eframe.workspace = true
 image.workspace = true
 scrutineer-content = { path = "../../crates/scrutineer-content" }
 scrutineer-paths = { path = "../../crates/scrutineer-paths" }
+serde.workspace = true
+serde_json.workspace = true
