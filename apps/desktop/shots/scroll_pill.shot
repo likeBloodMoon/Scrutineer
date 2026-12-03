@@ -1,0 +1,11 @@
+# Regression: the session-mode pill must stay on its card while scrolling.
+section drive
+size 1280 800
+motion on
+wait 30
+scroll -60 700 500
+snap 1
+scroll -60 700 500
+snap 2
+scroll -60 700 500
+snap 3

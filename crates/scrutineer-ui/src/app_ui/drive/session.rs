@@ -64,6 +64,7 @@ impl ScrutineerUi {
             ui.spacing_mut().item_spacing.x = Spacing::SM;
             // One highlight that glides between the cards: fill under them, ring on top.
             let pill_fill = ui.painter().add(Shape::Noop);
+            let origin = ui.cursor().min;
             let mut active_rect = None;
             for (mode, key, desc) in [
                 (
@@ -154,8 +155,13 @@ impl ScrutineerUi {
                 }
             }
             if let Some(target) = active_rect {
-                let r =
-                    motion::glide_rect(ui.ctx(), Id::new("drive_mode_pill"), target, motion::GLIDE);
+                let r = motion::glide_rect_in(
+                    ui.ctx(),
+                    Id::new("drive_mode_pill"),
+                    target,
+                    origin,
+                    motion::GLIDE,
+                );
                 let rounding = CornerRadius::same(Radius::LG);
                 ui.painter()
                     .set(pill_fill, Shape::rect_filled(r, rounding, p.accent_subtle));

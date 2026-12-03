@@ -126,6 +126,19 @@ pub fn glide_rect(ctx: &Context, id: Id, target: Rect, duration: f32) -> Rect {
     )
 }
 
+/// [`glide_rect`] measured from `origin` (e.g. the top-left of the row of options),
+/// so scrolling or moving the container moves the result rigidly; only a change of
+/// the target *within* the container animates.
+pub fn glide_rect_in(
+    ctx: &Context,
+    id: Id,
+    target: Rect,
+    origin: egui::Pos2,
+    duration: f32,
+) -> Rect {
+    glide_rect(ctx, id, target.translate(-origin.to_vec2()), duration).translate(origin.to_vec2())
+}
+
 /// [`glide`] for a colour (per channel, in sRGB; fine for short tints).
 pub fn glide_color(ctx: &Context, id: Id, target: Color32, duration: f32) -> Color32 {
     let [r, g, b, a] = target.to_array();
@@ -297,6 +310,26 @@ mod tests {
             v = glide(c, id, 0.0, 1.0);
         });
         assert_eq!(v, 0.0);
+    }
+
+    #[test]
+    fn glide_rect_in_follows_its_container_rigidly() {
+        let ctx = Context::default();
+        let id = Id::new("pill");
+        let cell = Rect::from_min_size(egui::pos2(0.0, 0.0), Vec2::new(100.0, 40.0));
+        let mut r = Rect::NOTHING;
+        frame(&ctx, 0.0, |c| r = glide_rect_in(c, id, cell, egui::Pos2::ZERO, 1.0));
+        assert_eq!(r, cell);
+        // Scrolled by 250 points: the pill moves with its row at once.
+        let scroll = Vec2::new(0.0, -250.0);
+        frame(&ctx, 0.1, |c| {
+            r = glide_rect_in(c, id, cell.translate(scroll), egui::Pos2::ZERO + scroll, 1.0)
+        });
+        assert_eq!(r, cell.translate(scroll));
+        // Selecting the next cell in the row does animate.
+        let next = cell.translate(Vec2::new(110.0, 0.0) + scroll);
+        frame(&ctx, 0.2, |c| r = glide_rect_in(c, id, next, egui::Pos2::ZERO + scroll, 1.0));
+        assert_eq!(r, cell.translate(scroll), "starts where it was");
     }
 
     #[test]

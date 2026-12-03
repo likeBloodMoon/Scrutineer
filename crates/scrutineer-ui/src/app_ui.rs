@@ -553,6 +553,7 @@ impl ScrutineerUi {
 
                 // One indicator glides between items; painted under them via a placeholder.
                 let indicator_bg = ui.painter().add(egui::Shape::Noop);
+                let indicator_origin = ui.cursor().min;
                 let indicator_bar = ui.painter().add(egui::Shape::Noop);
                 for sec in Section::ALL {
                     let resp = sidebar_nav_item_with(
@@ -565,10 +566,11 @@ impl ScrutineerUi {
                         false,
                     );
                     if self.section == sec {
-                        let r = crate::motion::glide_rect(
+                        let r = crate::motion::glide_rect_in(
                             ctx,
                             Id::new("sidebar_indicator"),
                             resp.rect,
+                            indicator_origin,
                             crate::motion::GLIDE,
                         );
                         ui.painter().set(
