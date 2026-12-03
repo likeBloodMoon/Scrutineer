@@ -2,7 +2,7 @@
 
 Fast, native, open-source launcher and mod manager for Assetto Corsa, written in Rust.
 
-> **Status:** v0.1 (read-only library browser). See [`Scrutineer — roadmap.md`](Scrutineer%20—%20roadmap.md) for the full plan.
+> **Status:** Early development (v0.1).
 
 ## What works in v0.1
 
