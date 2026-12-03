@@ -10,19 +10,28 @@ use image::imageops::FilterType;
 const THUMB_MAX_W: u32 = 480;
 const THUMB_MAX_H: u32 = 270;
 const WORKER_THREADS: usize = 2;
+const MAX_CACHE_BYTES: usize = 128 * 1024 * 1024;
 
 struct DecodedThumb {
     path: PathBuf,
     image: Option<ColorImage>,
+    bytes: usize,
 }
 
-/// Decodes and downscales preview images off the UI thread, uploading textures lazily.
+struct CachedEntry {
+    handle: Option<TextureHandle>,
+    bytes: usize,
+    last_used: u64,
+}
+
+/// Decodes and downscales preview images off the UI thread with a fixed 128 MB LRU cap.
 pub struct ThumbCache {
     req_tx: Sender<PathBuf>,
     res_rx: Receiver<DecodedThumb>,
     in_flight: HashSet<PathBuf>,
-    // shortcut: in-memory texture cache has no LRU eviction, add a cap when libraries exceed ~2000 thumbnails.
-    textures: HashMap<PathBuf, Option<TextureHandle>>,
+    entries: HashMap<PathBuf, CachedEntry>,
+    total_bytes: usize,
+    tick: u64,
 }
 
 impl ThumbCache {
@@ -42,7 +51,8 @@ impl ThumbCache {
                         break;
                     };
                     let image = decode_thumbnail(&path);
-                    if tx.send(DecodedThumb { path, image }).is_err() {
+                    let bytes = image.as_ref().map(|i| i.pixels.len() * 4).unwrap_or(0);
+                    if tx.send(DecodedThumb { path, image, bytes }).is_err() {
                         break;
                     }
                     ctx_clone.request_repaint();
@@ -54,11 +64,13 @@ impl ThumbCache {
             req_tx,
             res_rx,
             in_flight: HashSet::new(),
-            textures: HashMap::new(),
+            entries: HashMap::new(),
+            total_bytes: 0,
+            tick: 0,
         }
     }
 
-    /// Upload any thumbnails decoded since the last frame.
+    /// Upload any thumbnails decoded since the last frame and enforce the 128 MB cap.
     pub fn poll(&mut self, ctx: &Context) {
         while let Ok(decoded) = self.res_rx.try_recv() {
             self.in_flight.remove(&decoded.path);
@@ -66,14 +78,28 @@ impl ThumbCache {
                 let name = decoded.path.to_string_lossy();
                 ctx.load_texture(name, img, TextureOptions::LINEAR)
             });
-            self.textures.insert(decoded.path, handle);
+            self.tick = self.tick.wrapping_add(1);
+            if let Some(old) = self.entries.insert(
+                decoded.path,
+                CachedEntry {
+                    handle,
+                    bytes: decoded.bytes,
+                    last_used: self.tick,
+                },
+            ) {
+                self.total_bytes = self.total_bytes.saturating_sub(old.bytes);
+            }
+            self.total_bytes += decoded.bytes;
         }
+        self.evict_if_over_cap();
     }
 
     /// Return a cached texture, or queue a background decode if not yet requested.
-    pub fn get_or_request(&mut self, path: &Path) -> Option<&TextureHandle> {
-        if let Some(entry) = self.textures.get(path) {
-            return entry.as_ref();
+    pub fn get_or_request(&mut self, path: &Path) -> Option<TextureHandle> {
+        if let Some(entry) = self.entries.get_mut(path) {
+            self.tick = self.tick.wrapping_add(1);
+            entry.last_used = self.tick;
+            return entry.handle.clone();
         }
         if self.in_flight.insert(path.to_path_buf()) {
             let _ = self.req_tx.send(path.to_path_buf());
@@ -81,9 +107,35 @@ impl ThumbCache {
         None
     }
 
+    pub fn approx_memory_mb(&self) -> f32 {
+        self.total_bytes as f32 / (1024.0 * 1024.0)
+    }
+
+    pub fn in_flight_len(&self) -> usize {
+        self.in_flight.len()
+    }
+
     pub fn clear(&mut self) {
         self.in_flight.clear();
-        self.textures.clear();
+        self.entries.clear();
+        self.total_bytes = 0;
+    }
+
+    fn evict_if_over_cap(&mut self) {
+        while self.total_bytes > MAX_CACHE_BYTES {
+            let oldest = self
+                .entries
+                .iter()
+                .filter(|(_, e)| e.bytes > 0)
+                .min_by_key(|(_, e)| e.last_used)
+                .map(|(k, _)| k.clone());
+            let Some(key) = oldest else {
+                break;
+            };
+            if let Some(removed) = self.entries.remove(&key) {
+                self.total_bytes = self.total_bytes.saturating_sub(removed.bytes);
+            }
+        }
     }
 }
 

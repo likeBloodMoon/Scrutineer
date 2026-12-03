@@ -276,6 +276,7 @@ mod tests {
             torque_curve: Vec::new(),
             skins: Vec::new(),
             preview: None,
+            badge: None,
             search_text: format!("{name} {brand} {class} {id}"),
         }
     }

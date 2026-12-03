@@ -1,18 +1,32 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use serde::{Deserialize, Serialize};
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SavedSmartList {
+    pub name: String,
+    pub query: String,
+}
+
 #[derive(Debug, Default, Serialize, Deserialize)]
 pub struct UserState {
+    #[serde(default)]
+    pub first_run_complete: bool,
     #[serde(default)]
     pub favorite_cars: HashSet<String>,
     #[serde(default)]
     pub favorite_tracks: HashSet<String>,
     #[serde(default)]
     pub custom_ac_path: Option<String>,
+    #[serde(default)]
+    pub detail_panel_width: Option<f32>,
+    #[serde(default)]
+    pub brand_aliases: HashMap<String, String>,
+    #[serde(default)]
+    pub smart_lists: Vec<SavedSmartList>,
 }
 
 impl UserState {
@@ -54,23 +68,26 @@ impl UserState {
 }
 
 fn state_file_path() -> Option<PathBuf> {
+    config_dir().map(|d| d.join("state.json"))
+}
+
+pub fn cache_db_path() -> Option<PathBuf> {
+    config_dir().map(|d| d.join("library_cache.sqlite"))
+}
+
+fn config_dir() -> Option<PathBuf> {
     #[cfg(windows)]
     {
         let base = std::env::var_os("APPDATA")?;
-        Some(PathBuf::from(base).join("Scrutineer").join("state.json"))
+        Some(PathBuf::from(base).join("Scrutineer"))
     }
     #[cfg(not(windows))]
     {
         if let Some(xdg) = std::env::var_os("XDG_CONFIG_HOME") {
-            return Some(PathBuf::from(xdg).join("scrutineer").join("state.json"));
+            return Some(PathBuf::from(xdg).join("scrutineer"));
         }
         let home = std::env::var_os("HOME")?;
-        Some(
-            PathBuf::from(home)
-                .join(".config")
-                .join("scrutineer")
-                .join("state.json"),
-        )
+        Some(PathBuf::from(home).join(".config").join("scrutineer"))
     }
 }
 

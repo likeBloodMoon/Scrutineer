@@ -77,16 +77,17 @@ fn finish_report(
         tracks,
         warnings,
         elapsed: start.elapsed(),
+        cache_hits: 0,
     }
 }
 
-fn cmp_ignore_ascii_case(a: &str, b: &str) -> std::cmp::Ordering {
+pub(crate) fn cmp_ignore_ascii_case(a: &str, b: &str) -> std::cmp::Ordering {
     a.bytes()
         .map(|c| c.to_ascii_lowercase())
         .cmp(b.bytes().map(|c| c.to_ascii_lowercase()))
 }
 
-fn list_subdirs(dir: &Path) -> Vec<PathBuf> {
+pub(crate) fn list_subdirs(dir: &Path) -> Vec<PathBuf> {
     let Ok(entries) = fs::read_dir(dir) else {
         return Vec::new();
     };
@@ -97,9 +98,10 @@ fn list_subdirs(dir: &Path) -> Vec<PathBuf> {
         .collect()
 }
 
-fn scan_car(car_dir: &Path) -> Result<Car, String> {
+pub(crate) fn scan_car(car_dir: &Path) -> Result<Car, String> {
     let id = file_name_string(car_dir);
-    let ui_json_path = car_dir.join("ui").join("ui_car.json");
+    let ui_dir = car_dir.join("ui");
+    let ui_json_path = ui_dir.join("ui_car.json");
     let raw = fs::read_to_string(&ui_json_path)
         .map_err(|e| format!("car '{id}': cannot read ui/ui_car.json ({e})"))?;
     let meta: RawUiCar =
@@ -109,7 +111,8 @@ fn scan_car(car_dir: &Path) -> Result<Car, String> {
     let preview = skins
         .iter()
         .find_map(|s| s.preview.clone())
-        .or_else(|| first_existing(&car_dir.join("ui"), &["preview.jpg", "preview.png"]));
+        .or_else(|| first_existing(&ui_dir, &["preview.jpg", "preview.png"]));
+    let badge = first_existing(&ui_dir, &["badge.png"]);
 
     let name = non_empty(meta.name).unwrap_or_else(|| id.clone());
     let brand = meta.brand.unwrap_or_default().trim().to_string();
@@ -145,6 +148,7 @@ fn scan_car(car_dir: &Path) -> Result<Car, String> {
         torque_curve: meta.torque_curve,
         skins,
         preview,
+        badge,
         search_text,
     })
 }
@@ -159,7 +163,7 @@ fn scan_skins(skins_dir: &Path) -> Vec<Skin> {
             let name = fs::read_to_string(dir.join("ui_skin.json"))
                 .ok()
                 .and_then(|raw| parse_lenient::<RawUiSkin>(&raw).ok())
-                .and_then(|s| non_empty(s.skinname))
+                .and_then(|s| format_skin_label(s.skinname, s.number))
                 .unwrap_or_else(|| id.clone());
             let preview = first_existing(&dir, &["preview.jpg", "preview.png"]);
             Skin { id, name, preview }
@@ -167,7 +171,7 @@ fn scan_skins(skins_dir: &Path) -> Vec<Skin> {
         .collect()
 }
 
-fn scan_track(track_dir: &Path) -> Result<Track, String> {
+pub(crate) fn scan_track(track_dir: &Path) -> Result<Track, String> {
     let id = file_name_string(track_dir);
     let ui_dir = track_dir.join("ui");
     let root_json = ui_dir.join("ui_track.json");
@@ -445,10 +449,23 @@ impl From<RawCarSpecs> for CarSpecs {
     }
 }
 
+fn format_skin_label(skinname: Option<String>, number: Option<String>) -> Option<String> {
+    let name = non_empty(skinname);
+    let num = non_empty(number);
+    match (name, num) {
+        (Some(n), Some(no)) if !n.contains(&no) => Some(format!("#{no} {n}")),
+        (Some(n), _) => Some(n),
+        (None, Some(no)) => Some(format!("#{no}")),
+        (None, None) => None,
+    }
+}
+
 #[derive(Deserialize)]
 struct RawUiSkin {
     #[serde(default, deserialize_with = "opt_string_or_scalar")]
     skinname: Option<String>,
+    #[serde(default, deserialize_with = "opt_string_or_scalar")]
+    number: Option<String>,
 }
 
 #[derive(Deserialize)]

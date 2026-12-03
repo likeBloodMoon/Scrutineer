@@ -8,6 +8,8 @@ license.workspace = true
 egui.workspace = true
 gilrs.workspace = true
 nucleo-matcher.workspace = true
+scrutineer-content = { path = "../scrutineer-content" }
 
 [dev-dependencies]
 eframe.workspace = true
+image.workspace = true

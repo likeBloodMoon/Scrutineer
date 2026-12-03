@@ -1,7 +1,7 @@
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use scrutineer_content::{scan_library, scan_library_sequential};
+use scrutineer_content::{scan_library, scan_library_cached, scan_library_sequential};
 use scrutineer_paths::AcPaths;
 
 fn main() -> ExitCode {
@@ -32,6 +32,13 @@ fn main() -> ExitCode {
     let seq = scan_library_sequential(&paths);
     let par = scan_library(&paths);
 
+    // Cold vs warm SQLite cache benchmark in a fresh temp DB.
+    let cache_db = std::env::temp_dir().join("scrutineer_scan_bench.sqlite");
+    let _ = std::fs::remove_file(&cache_db);
+    let cold_cached = scan_library_cached(&paths, &cache_db);
+    let warm_cached = scan_library_cached(&paths, &cache_db);
+    let _ = std::fs::remove_file(&cache_db);
+
     let skins: usize = par.cars.iter().map(|c| c.skins.len()).sum();
     let layouts: usize = par.tracks.iter().map(|t| t.layouts.len()).sum();
 
@@ -43,10 +50,17 @@ fn main() -> ExitCode {
         layouts
     );
     println!(
-        "Scan time: sequential {:.1} ms | parallel {:.1} ms ({:.2}x)",
+        "Scan time:  sequential {:.1} ms | parallel {:.1} ms ({:.2}x)",
         seq.elapsed.as_secs_f64() * 1000.0,
         par.elapsed.as_secs_f64() * 1000.0,
         seq.elapsed.as_secs_f64() / par.elapsed.as_secs_f64().max(1e-6),
+    );
+    println!(
+        "SQLite DB:  cold {:.1} ms ({} hits) | warm {:.1} ms ({} hits)",
+        cold_cached.elapsed.as_secs_f64() * 1000.0,
+        cold_cached.cache_hits,
+        warm_cached.elapsed.as_secs_f64() * 1000.0,
+        warm_cached.cache_hits,
     );
 
     if !par.warnings.is_empty() {
