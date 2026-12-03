@@ -1,0 +1,11 @@
+[package]
+name = "scrutineer"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+eframe.workspace = true
+image.workspace = true
+scrutineer-content = { path = "../../crates/scrutineer-content" }
+scrutineer-paths = { path = "../../crates/scrutineer-paths" }
