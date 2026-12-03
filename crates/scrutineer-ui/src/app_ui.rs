@@ -2068,21 +2068,135 @@ impl ScrutineerUi {
             }
         });
 
+        // Layout picker: one tile per layout showing its track map (outline), 3 per row.
         if !track.layouts.is_empty() {
-            ui.add_space(Spacing::MD);
-            ui.horizontal_wrapped(|ui| {
-                for (i, layout) in track.layouts.iter().enumerate() {
-                    if filter_chip(ui, p, &layout.name, self.selected_layout == i).clicked() {
-                        self.selected_layout = i;
+            ui.add_space(Spacing::LG);
+            ui.label(
+                RichText::new(format!("Layouts ({})", track.layouts.len()))
+                    .font(FontId::new(TypeScale::SUBHEAD, semibold_family()))
+                    .color(p.text_primary),
+            );
+            ui.add_space(Spacing::SM);
+
+            let gap = Spacing::SM;
+            let cols = 3usize;
+            let avail_w = ui.available_width().max(240.0);
+            let tile_w = ((avail_w - gap * (cols as f32 - 1.0)) / cols as f32).floor();
+            let img_h = (tile_w * 0.62).round();
+            let max_label_chars = ((tile_w / 7.2) as usize).max(10);
+            let img_radius = CornerRadius {
+                nw: Radius::MD,
+                ne: Radius::MD,
+                sw: 0,
+                se: 0,
+            };
+
+            for row_start in (0..track.layouts.len()).step_by(cols) {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = gap;
+                    for (i, layout) in track.layouts.iter().enumerate().skip(row_start).take(cols) {
+                        let selected = self.selected_layout == i;
+                        let (trect, tresp) =
+                            ui.allocate_exact_size(Vec2::new(tile_w, img_h + 24.0), Sense::click());
+                        let bg = if selected {
+                            p.accent_subtle
+                        } else if tresp.hovered() {
+                            p.bg_elevated
+                        } else {
+                            p.bg_canvas
+                        };
+                        ui.painter()
+                            .rect_filled(trect, CornerRadius::same(Radius::MD), bg);
+
+                        let img_rect = Rect::from_min_size(trect.min, Vec2::new(tile_w, img_h));
+                        let outline_tex = layout.outline.as_deref().and_then(&mut *get_thumb);
+                        if let Some(t) = outline_tex.as_ref() {
+                            let tint = if selected {
+                                p.accent_text
+                            } else {
+                                p.text_primary
+                            };
+                            paint_outline(ui, p, img_rect, img_radius, t, tint, 8.0);
+                        } else {
+                            // No outline image: fall back to the layout's preview photo.
+                            let ptex = layout.preview.as_deref().and_then(&mut *get_thumb);
+                            paint_image_or_placeholder(
+                                ui,
+                                p,
+                                motion,
+                                Id::new(("layout_t", track_idx, i)),
+                                img_rect,
+                                img_radius,
+                                ptex.as_ref(),
+                            );
+                        }
+
+                        ui.painter().text(
+                            Pos2::new(trect.left() + 6.0, img_rect.bottom() + 5.0),
+                            Align2::LEFT_TOP,
+                            truncate_chars(&layout.name, max_label_chars),
+                            TypeScale::caption(),
+                            if selected {
+                                p.text_primary
+                            } else {
+                                p.text_secondary
+                            },
+                        );
+                        let stroke = if selected {
+                            Stroke::new(1.5, p.focus_ring)
+                        } else {
+                            Stroke::new(1.0, p.border_subtle)
+                        };
+                        ui.painter().rect_stroke(
+                            trect,
+                            CornerRadius::same(Radius::MD),
+                            stroke,
+                            StrokeKind::Inside,
+                        );
+                        if tresp.on_hover_text(&layout.name).clicked() {
+                            self.selected_layout = i;
+                        }
                     }
-                }
-            });
+                });
+                ui.add_space(gap);
+            }
         }
 
-        let length = active_layout
+        // Single-layout tracks get no layout tiles, so show their map on its own.
+        let map_path = track
+            .layouts
+            .is_empty()
+            .then_some(track.outline.as_deref())
+            .flatten();
+        if let Some(map_tex) = map_path.and_then(&mut *get_thumb) {
+            ui.add_space(Spacing::MD);
+            ui.label(
+                RichText::new("Track map")
+                    .font(FontId::new(TypeScale::SUBHEAD, semibold_family()))
+                    .color(p.text_primary),
+            );
+            ui.add_space(Spacing::SM);
+            let w = ui.available_width();
+            let (rect, _) =
+                ui.allocate_exact_size(Vec2::new(w, (w * 0.45).round()), Sense::hover());
+            paint_outline(
+                ui,
+                p,
+                rect,
+                CornerRadius::same(Radius::LG),
+                &map_tex,
+                p.text_primary,
+                Spacing::LG,
+            );
+        }
+
+        let length_raw = active_layout
             .map(|l| l.length.as_str())
             .filter(|s| !s.is_empty())
             .unwrap_or(track.length.as_str());
+        let length_m = active_layout.and_then(|l| l.length_m).or(track.length_m);
+        let length = format_track_length(length_raw, length_m);
+        let length = length.as_str();
         let pitboxes = active_layout
             .map(|l| l.pitboxes.as_str())
             .filter(|s| !s.is_empty())
@@ -2583,6 +2697,50 @@ fn paint_image_or_placeholder(
     }
 }
 
+/// Paint a track outline (white line art on transparency) aspect-fit inside `rect`,
+/// tinted so it reads in both light and dark themes.
+fn paint_outline(
+    ui: &Ui,
+    p: &Palette,
+    rect: Rect,
+    rounding: CornerRadius,
+    tex: &TextureHandle,
+    tint: Color32,
+    padding: f32,
+) {
+    ui.painter().rect_filled(rect, rounding, p.bg_elevated);
+    let inner = rect.shrink(padding);
+    let size = tex.size_vec2();
+    if size.x <= 0.0 || size.y <= 0.0 || inner.width() <= 0.0 || inner.height() <= 0.0 {
+        return;
+    }
+    let scale = (inner.width() / size.x).min(inner.height() / size.y);
+    let fitted = Rect::from_center_size(inner.center(), size * scale);
+    ui.painter().image(
+        tex.id(),
+        fitted,
+        Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+        tint,
+    );
+}
+
+/// Show a track length with units: keep modder text that already has a unit
+/// (`"5.8 km"`, `"3.6 mi"`), otherwise format the parsed metres (`"5167"` → `"5.17 km"`).
+fn format_track_length(raw: &str, length_m: Option<f32>) -> String {
+    let raw = raw.trim();
+    let has_unit = raw.chars().any(|c| c.is_alphabetic());
+    match length_m {
+        Some(m) if !has_unit && m > 0.0 => {
+            if m >= 1000.0 {
+                format!("{:.2} km", m / 1000.0)
+            } else {
+                format!("{m:.0} m")
+            }
+        }
+        _ => raw.to_string(),
+    }
+}
+
 fn combo_opt(
     ui: &mut Ui,
     id: &str,
@@ -2794,6 +2952,14 @@ mod tests {
         ui.set_query_string("brand:Ferrari power>500".into());
         host.frame(&mut ui);
         assert_eq!(ui.filtered_tracks.len(), 2);
+    }
+
+    #[test]
+    fn track_length_gets_units() {
+        assert_eq!(format_track_length("5167", Some(5167.0)), "5.17 km");
+        assert_eq!(format_track_length("850", Some(850.0)), "850 m");
+        assert_eq!(format_track_length("5.8 km", Some(5800.0)), "5.8 km");
+        assert_eq!(format_track_length("", None), "");
     }
 
     #[test]
