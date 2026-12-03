@@ -108,7 +108,7 @@ pub enum WeatherGroup {
 pub struct WeatherKind {
     /// CSP type ID, written as `__CM_WEATHER_TYPE`.
     pub id: i32,
-    /// i18n message ID for the label.
+    /// Copy ID (`scrutineer_ui::txt`) for the label.
     pub key: &'static str,
     pub group: WeatherGroup,
     /// Shown before "More weather" is expanded.

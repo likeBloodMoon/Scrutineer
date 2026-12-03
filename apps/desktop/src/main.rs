@@ -13,7 +13,7 @@ use scrutineer_content::{Car, ScanReport, Track, scan_library, scan_library_cach
 use scrutineer_launch::{DriveOutcome, DriveRequest, LaunchError};
 use scrutineer_paths::AcPaths;
 use scrutineer_ui::{
-    DriveStatus, Locale, Preferences, ScrutineerUi, ThemeMode, UiAction, UiSnapshot, install_fonts,
+    DriveStatus, Preferences, ScrutineerUi, ThemeMode, UiAction, UiSnapshot, install_fonts,
 };
 
 use crate::state::{SavedSmartList, UserState, cache_db_path, open_in_file_manager};
@@ -41,7 +41,7 @@ struct DesktopApp {
     user_state: UserState,
     paths: Option<AcPaths>,
     docs_dir: Option<PathBuf>,
-    /// i18n message ID for the last rejected AC folder.
+    /// Copy ID (`scrutineer_ui::txt`) for the last rejected AC folder.
     path_error: Option<&'static str>,
     scanning: bool,
     scan_rx: Option<Receiver<ScanReport>>,
@@ -231,11 +231,6 @@ impl DesktopApp {
                 .unwrap_or(defaults.theme_mode),
             ui_scale: s.ui_scale.unwrap_or(defaults.ui_scale),
             reduce_motion: s.reduce_motion,
-            locale: s
-                .locale
-                .as_deref()
-                .and_then(Locale::from_code)
-                .unwrap_or(defaults.locale),
         }
     }
 
@@ -320,7 +315,6 @@ impl DesktopApp {
                     self.user_state.theme = Some(prefs.theme_mode.code().to_string());
                     self.user_state.ui_scale = Some(prefs.ui_scale);
                     self.user_state.reduce_motion = prefs.reduce_motion;
-                    self.user_state.locale = Some(prefs.locale.code().to_string());
                     self.user_state.save();
                 }
                 UiAction::StartDrive(req) => self.start_drive(ctx, *req),

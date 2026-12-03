@@ -30,8 +30,8 @@ use super::{
     paint_image_or_placeholder,
 };
 use crate::components::{StatusKind, callout, filter_chip, paint_focus_ring};
+use crate::copy::{txt, txtf};
 use crate::fonts::semibold_family;
-use crate::i18n::{Locale, tr, trf};
 use crate::theme::{Motion, Palette, Radius, Spacing, TypeScale};
 
 /// Opponent cap when the layout does not declare its pit count.
@@ -274,7 +274,7 @@ impl ScrutineerUi {
                         ui.add_space(pad);
                         ui.vertical(|ui| {
                             ui.set_width(content_w);
-                            show_drive_status(ui, p, self.locale, snap.drive_status);
+                            show_drive_status(ui, p, snap.drive_status);
                             self.hero_row(ui, p, motion, snap, car, track, get_thumb);
                             ui.add_space(Spacing::LG);
                             self.session_card(ui, p, track);
@@ -340,7 +340,6 @@ impl ScrutineerUi {
     ) where
         F: FnMut(&Path) -> Option<TextureHandle>,
     {
-        let loc = self.locale;
         let w = ui.available_width();
         let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, hero_height(w)), Sense::click());
         let preview = car.and_then(|c| {
@@ -363,8 +362,8 @@ impl ScrutineerUi {
             None,
             car.map(|c| c.name.as_str()),
             &subtitle,
-            tr(loc, "drive-change-car"),
-            tr(loc, "drive-choose-car"),
+            txt("drive-change-car"),
+            txt("drive-choose-car"),
         );
         if resp.clicked() {
             self.drive_ui.picker = Some(Picker::new(PickKind::Car, !snap.recent_cars.is_empty()));
@@ -379,7 +378,7 @@ impl ScrutineerUi {
                 .iter()
                 .find(|s| s.id == self.drive_form.skin_id)
                 .map_or("", |s| s.name.as_str());
-            strip_header(ui, p, tr(loc, "drive-livery"), current, car.skins.len());
+            strip_header(ui, p, txt("drive-livery"), current, car.skins.len());
             self.skin_strip(ui, p, motion, car, get_thumb);
         }
     }
@@ -447,7 +446,6 @@ impl ScrutineerUi {
     ) where
         F: FnMut(&Path) -> Option<TextureHandle>,
     {
-        let loc = self.locale;
         let layout = track.and_then(|t| selected_layout(t, self.drive_form.layout_id.as_deref()));
         let w = ui.available_width();
         let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, hero_height(w)), Sense::click());
@@ -464,9 +462,7 @@ impl ScrutineerUi {
             (Some(t), None) => Some(t.name.as_str()),
             _ => None,
         };
-        let subtitle = track
-            .map(|t| track_subtitle(loc, t, layout))
-            .unwrap_or_default();
+        let subtitle = track.map(|t| track_subtitle(t, layout)).unwrap_or_default();
         hero_card(
             ui,
             p,
@@ -482,8 +478,8 @@ impl ScrutineerUi {
             map.as_ref(),
             title,
             &subtitle,
-            tr(loc, "drive-change-track"),
-            tr(loc, "drive-choose-track"),
+            txt("drive-change-track"),
+            txt("drive-choose-track"),
         );
         if resp.clicked() {
             self.drive_ui.picker =
@@ -497,7 +493,7 @@ impl ScrutineerUi {
             strip_header(
                 ui,
                 p,
-                tr(loc, "drive-layout"),
+                txt("drive-layout"),
                 layout.map_or("", |l| l.name.as_str()),
                 track.layouts.len(),
             );
@@ -560,8 +556,7 @@ impl ScrutineerUi {
     // ---------------------------------------------------------------- session
 
     fn session_card(&mut self, ui: &mut Ui, p: &Palette, track: Option<&Track>) {
-        let loc = self.locale;
-        card(ui, p, tr(loc, "drive-session"), |ui| {
+        card(ui, p, txt("drive-session"), |ui| {
             self.mode_segments(ui, p);
             if self.drive_form.mode == SessionMode::Race {
                 let max = max_opponents(track, self.drive_form.layout_id.as_deref());
@@ -572,17 +567,17 @@ impl ScrutineerUi {
                     stepper(
                         ui,
                         p,
-                        tr(loc, "drive-laps"),
+                        txt("drive-laps"),
                         &mut self.drive_form.laps,
                         1..=99,
                         "",
                         None,
                     );
-                    let max_note = trf(loc, "drive-max", &[("n", &max.to_string())]);
+                    let max_note = txtf("drive-max", &[("n", &max.to_string())]);
                     stepper(
                         ui,
                         p,
-                        tr(loc, "drive-opponents"),
+                        txt("drive-opponents"),
                         &mut self.drive_form.opponents,
                         0..=max,
                         "",
@@ -591,7 +586,7 @@ impl ScrutineerUi {
                     stepper(
                         ui,
                         p,
-                        tr(loc, "drive-ai-level"),
+                        txt("drive-ai-level"),
                         &mut self.drive_form.ai_level,
                         70..=100,
                         "%",
@@ -600,22 +595,21 @@ impl ScrutineerUi {
                 });
             }
             ui.add_space(Spacing::LG);
-            field_label(ui, p, tr(loc, "drive-grip"));
+            field_label(ui, p, txt("drive-grip"));
             ui.horizontal_wrapped(|ui| {
                 for grip in TrackGrip::ALL {
-                    let label = format!("{}  {}%", tr(loc, grip_key(grip)), grip.start_grip());
+                    let label = format!("{}  {}%", txt(grip_key(grip)), grip.start_grip());
                     let resp = filter_chip(ui, p, &label, self.drive_form.grip == grip);
                     if resp.clicked() {
                         self.drive_form.grip = grip;
                     }
-                    resp.on_hover_text(tr(loc, grip_desc_key(grip)));
+                    resp.on_hover_text(txt(grip_desc_key(grip)));
                 }
             });
         });
     }
 
     fn mode_segments(&mut self, ui: &mut Ui, p: &Palette) {
-        let loc = self.locale;
         let w = ui.available_width();
         let seg_w = ((w - 2.0 * Spacing::SM) / 3.0).floor();
         ui.horizontal(|ui| {
@@ -671,7 +665,7 @@ impl ScrutineerUi {
                 let text_w = rect.width() - 48.0;
                 let title = one_line(
                     ui,
-                    tr(loc, key),
+                    txt(key),
                     FontId::new(TypeScale::SUBHEAD, semibold_family()),
                     p.text_primary,
                     text_w,
@@ -680,7 +674,7 @@ impl ScrutineerUi {
                     .galley(rect.min + Vec2::new(14.0, 11.0), title, p.text_primary);
                 let sub = one_line(
                     ui,
-                    tr(loc, desc),
+                    txt(desc),
                     TypeScale::caption(),
                     p.text_secondary,
                     text_w,
@@ -703,8 +697,7 @@ impl ScrutineerUi {
     // ---------------------------------------------------------------- conditions
 
     fn conditions_card(&mut self, ui: &mut Ui, p: &Palette, snap: &UiSnapshot<'_>) {
-        let loc = self.locale;
-        card(ui, p, tr(loc, "drive-conditions"), |ui| {
+        card(ui, p, txt("drive-conditions"), |ui| {
             self.time_control(ui, p, snap.features);
             ui.add_space(Spacing::XL);
             self.weather_control(ui, p, snap);
@@ -714,7 +707,6 @@ impl ScrutineerUi {
     }
 
     fn time_control(&mut self, ui: &mut Ui, p: &Palette, features: GameFeatures) {
-        let loc = self.locale;
         let (lo, hi) = if features.conditions_24h {
             (0, MINUTES_PER_DAY)
         } else {
@@ -722,7 +714,7 @@ impl ScrutineerUi {
         };
         let t = self.drive_form.time_of_day_min;
 
-        field_label(ui, p, tr(loc, "drive-time"));
+        field_label(ui, p, txt("drive-time"));
         ui.horizontal(|ui| {
             ui.label(
                 RichText::new(format_hm(t))
@@ -730,7 +722,7 @@ impl ScrutineerUi {
                     .color(p.text_primary),
             );
             ui.label(
-                RichText::new(tr(loc, period_key(t)))
+                RichText::new(txt(period_key(t)))
                     .font(TypeScale::body())
                     .color(p.text_secondary),
             );
@@ -860,14 +852,14 @@ impl ScrutineerUi {
                 if !(lo..=hi).contains(&minute) {
                     continue;
                 }
-                let label = format!("{}  {}", tr(loc, key), format_hm(minute));
+                let label = format!("{}  {}", txt(key), format_hm(minute));
                 if filter_chip(ui, p, &label, t == minute).clicked() {
                     self.drive_form.time_of_day_min = minute;
                 }
             }
             if !features.conditions_24h {
                 ui.label(
-                    RichText::new(tr(loc, "drive-night-needs-csp"))
+                    RichText::new(txt("drive-night-needs-csp"))
                         .font(TypeScale::caption())
                         .color(p.text_muted),
                 );
@@ -876,9 +868,8 @@ impl ScrutineerUi {
     }
 
     fn weather_control(&mut self, ui: &mut Ui, p: &Palette, snap: &UiSnapshot<'_>) {
-        let loc = self.locale;
         let f = snap.features;
-        field_label(ui, p, tr(loc, "drive-weather"));
+        field_label(ui, p, txt("drive-weather"));
 
         if !f.weather_fx {
             // Vanilla AC: the installed presets are the only choice.
@@ -894,7 +885,7 @@ impl ScrutineerUi {
             });
             ui.add_space(Spacing::SM);
             ui.label(
-                RichText::new(tr(loc, "drive-vanilla-weather"))
+                RichText::new(txt("drive-vanilla-weather"))
                     .font(TypeScale::caption())
                     .color(p.text_muted),
             );
@@ -904,26 +895,23 @@ impl ScrutineerUi {
         if f.pure {
             ui.horizontal(|ui| {
                 ui.label(
-                    RichText::new(tr(loc, "drive-weather-engine"))
+                    RichText::new(txt("drive-weather-engine"))
                         .font(TypeScale::body())
                         .color(p.text_secondary),
                 );
                 let pure = self.drive_form.weather_controller.as_deref() == Some(PURE_CONTROLLER);
-                if filter_chip(ui, p, tr(loc, "drive-engine-pure"), pure).clicked() {
+                if filter_chip(ui, p, txt("drive-engine-pure"), pure).clicked() {
                     self.drive_form.weather_controller = Some(PURE_CONTROLLER.into());
                 }
-                if filter_chip(ui, p, tr(loc, "drive-engine-csp"), !pure).clicked() {
+                if filter_chip(ui, p, txt("drive-engine-csp"), !pure).clicked() {
                     self.drive_form.weather_controller = Some(CSP_BASE_CONTROLLER.into());
                 }
                 ui.label(
-                    RichText::new(tr(
-                        loc,
-                        if pure {
-                            "drive-pure-hint"
-                        } else {
-                            "drive-csp-hint"
-                        },
-                    ))
+                    RichText::new(txt(if pure {
+                        "drive-pure-hint"
+                    } else {
+                        "drive-csp-hint"
+                    }))
                     .font(TypeScale::caption())
                     .color(p.text_muted),
                 );
@@ -942,7 +930,7 @@ impl ScrutineerUi {
                 (WeatherGroup::Winter, "wx-group-winter"),
             ] {
                 ui.label(
-                    RichText::new(tr(loc, key))
+                    RichText::new(txt(key))
                         .font(TypeScale::caption())
                         .color(p.text_secondary),
                 );
@@ -952,7 +940,7 @@ impl ScrutineerUi {
                         let tile = weather_tile(
                             ui,
                             p,
-                            tr(loc, kind.key),
+                            txt(kind.key),
                             glyph_for_kind(kind),
                             kind.id == current,
                         );
@@ -970,7 +958,7 @@ impl ScrutineerUi {
                     let tile = weather_tile(
                         ui,
                         p,
-                        tr(loc, kind.key),
+                        txt(kind.key),
                         glyph_for_kind(kind),
                         kind.id == current,
                     );
@@ -982,10 +970,10 @@ impl ScrutineerUi {
             ui.add_space(Spacing::SM);
         }
         let toggle = if self.drive_ui.show_all_weather {
-            tr(loc, "drive-less-weather").to_string()
+            txt("drive-less-weather").to_string()
         } else {
             let hidden = WEATHER_KINDS.iter().filter(|k| !k.common).count();
-            format!("{}  (+{hidden})", tr(loc, "drive-more-weather"))
+            format!("{}  (+{hidden})", txt("drive-more-weather"))
         };
         let toggle_btn = egui::Button::new(
             RichText::new(toggle)
@@ -1019,19 +1007,18 @@ impl ScrutineerUi {
     }
 
     fn temperature_control(&mut self, ui: &mut Ui, p: &Palette, snap: &UiSnapshot<'_>) {
-        let loc = self.locale;
         let (lo, hi) = if snap.features.csp {
             (-15, 45)
         } else {
             (0, 40)
         };
         self.drive_form.ambient_c = self.drive_form.ambient_c.clamp(lo, hi);
-        field_label(ui, p, tr(loc, "drive-temp"));
+        field_label(ui, p, txt("drive-temp"));
         ui.horizontal(|ui| {
             let air = &mut self.drive_form.ambient_c;
             ui.spacing_mut().item_spacing.x = Spacing::XS;
             ui.label(
-                RichText::new(tr(loc, "drive-air"))
+                RichText::new(txt("drive-air"))
                     .font(TypeScale::body())
                     .color(p.text_secondary),
             );
@@ -1060,14 +1047,14 @@ impl ScrutineerUi {
                 .inner_margin(Margin::symmetric(10, 6))
                 .show(ui, |ui| {
                     ui.label(
-                        RichText::new(format!("{}  {road} °C", tr(loc, "drive-road")))
+                        RichText::new(format!("{}  {road} °C", txt("drive-road")))
                             .font(FontId::new(TypeScale::BODY, semibold_family()))
                             .color(p.text_primary),
                     );
                 });
         });
         ui.label(
-            RichText::new(tr(loc, "drive-road-hint"))
+            RichText::new(txt("drive-road-hint"))
                 .font(TypeScale::caption())
                 .color(p.text_muted),
         );
@@ -1084,7 +1071,6 @@ impl ScrutineerUi {
         track: Option<&Track>,
         actions: &mut Vec<UiAction>,
     ) {
-        let loc = self.locale;
         let rect = ui.max_rect();
         let rounding = CornerRadius::same(Radius::LG);
         ui.painter().rect_filled(rect, rounding, p.bg_surface);
@@ -1112,9 +1098,9 @@ impl ScrutineerUi {
         ui.painter()
             .rect_filled(btn, CornerRadius::same(Radius::MD), fill);
         let label = if running {
-            tr(loc, "drive-in-game")
+            txt("drive-in-game")
         } else {
-            tr(loc, "drive-start")
+            txt("drive-start")
         };
         let text_color = if ready {
             p.text_on_accent
@@ -1141,7 +1127,7 @@ impl ScrutineerUi {
             ui.painter().text(
                 hint.center(),
                 Align2::CENTER_CENTER,
-                tr(loc, "drive-enter-to-drive"),
+                txt("drive-enter-to-drive"),
                 TypeScale::caption(),
                 text_color,
             );
@@ -1177,7 +1163,7 @@ impl ScrutineerUi {
         {
             let galley = one_line(
                 ui,
-                tr(loc, "drive-repeat-last"),
+                txt("drive-repeat-last"),
                 FontId::new(TypeScale::BODY, semibold_family()),
                 p.text_primary,
                 200.0,
@@ -1234,9 +1220,9 @@ impl ScrutineerUi {
                 selected_layout(t, self.drive_form.layout_id.as_deref())
                     .map_or(t.name.as_str(), |l| l.name.as_str())
             ),
-            (Some(c), None) => format!("{} · {}", c.name, tr(loc, "drive-choose-track")),
-            (None, Some(t)) => format!("{} · {}", tr(loc, "drive-choose-car"), t.name),
-            (None, None) => tr(loc, "drive-choose-car").to_string(),
+            (Some(c), None) => format!("{} · {}", c.name, txt("drive-choose-track")),
+            (None, Some(t)) => format!("{} · {}", txt("drive-choose-car"), t.name),
+            (None, None) => txt("drive-choose-car").to_string(),
         };
         let line2 = self.summary_line(snap);
         let g1 = one_line(
@@ -1256,30 +1242,22 @@ impl ScrutineerUi {
     }
 
     fn summary_line(&self, snap: &UiSnapshot<'_>) -> String {
-        let loc = self.locale;
         let f = &self.drive_form;
         let mut parts: Vec<String> = Vec::new();
         parts.push(
-            tr(
-                loc,
-                match f.mode {
-                    SessionMode::Practice => "drive-mode-practice",
-                    SessionMode::Hotlap => "drive-mode-hotlap",
-                    SessionMode::Race => "drive-mode-race",
-                },
-            )
+            txt(match f.mode {
+                SessionMode::Practice => "drive-mode-practice",
+                SessionMode::Hotlap => "drive-mode-hotlap",
+                SessionMode::Race => "drive-mode-race",
+            })
             .to_string(),
         );
         if f.mode == SessionMode::Race {
-            parts.push(format!(
-                "{} {}",
-                f.laps,
-                tr(loc, "drive-laps").to_lowercase()
-            ));
+            parts.push(format!("{} {}", f.laps, txt("drive-laps").to_lowercase()));
             parts.push(format!("{} AI", f.opponents));
         }
         parts.push(format_hm(f.time_of_day_min));
-        parts.push(weather_name(loc, f, snap.weathers));
+        parts.push(weather_name(f, snap.weathers));
         parts.push(format!(
             "{} °C / {} °C",
             f.ambient_c,
@@ -1287,7 +1265,7 @@ impl ScrutineerUi {
         ));
         parts.push(format!(
             "{} {}%",
-            tr(loc, grip_key(f.grip)),
+            txt(grip_key(f.grip)),
             f.grip.start_grip()
         ));
         parts.join("  ·  ")
@@ -1325,7 +1303,6 @@ impl ScrutineerUi {
     ) where
         F: FnMut(&Path) -> Option<TextureHandle>,
     {
-        let loc = self.locale;
         let current_car = self.drive_form.car_id.clone();
         let current_track = self.drive_form.track_id.clone();
         let Some(picker) = self.drive_ui.picker.as_mut() else {
@@ -1353,8 +1330,8 @@ impl ScrutineerUi {
                 ui.set_height(size.y);
                 let (title, placeholder, recent_n, fav_n, total) = match picker.kind {
                     PickKind::Car => (
-                        tr(loc, "drive-choose-car"),
-                        tr(loc, "drive-search-cars"),
+                        txt("drive-choose-car"),
+                        txt("drive-search-cars"),
                         snap.recent_cars.len(),
                         snap.cars
                             .iter()
@@ -1363,8 +1340,8 @@ impl ScrutineerUi {
                         snap.cars.len(),
                     ),
                     PickKind::Track => (
-                        tr(loc, "drive-choose-track"),
-                        tr(loc, "drive-search-tracks"),
+                        txt("drive-choose-track"),
+                        txt("drive-search-tracks"),
                         snap.recent_tracks.len(),
                         snap.tracks
                             .iter()
@@ -1405,7 +1382,7 @@ impl ScrutineerUi {
                             (PickScope::Favourites, "drive-scope-favourites", fav_n),
                             (PickScope::All, "drive-scope-all", total),
                         ] {
-                            let label = format!("{}  {n}", tr(loc, key));
+                            let label = format!("{}  {n}", txt(key));
                             if filter_chip(ui, p, &label, picker.scope == scope).clicked() {
                                 picker.scope = scope;
                                 picker.refresh(snap);
@@ -1414,7 +1391,7 @@ impl ScrutineerUi {
                     }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         ui.label(
-                            RichText::new(tr(loc, "drive-enter-hint"))
+                            RichText::new(txt("drive-enter-hint"))
                                 .font(TypeScale::caption())
                                 .color(p.text_muted),
                         );
@@ -1426,7 +1403,7 @@ impl ScrutineerUi {
                     ui.add_space(Spacing::XL);
                     ui.vertical_centered(|ui| {
                         ui.label(
-                            RichText::new(tr(loc, "drive-no-results"))
+                            RichText::new(txt("drive-no-results"))
                                 .font(TypeScale::body())
                                 .color(p.text_secondary),
                         );
@@ -1456,7 +1433,7 @@ impl ScrutineerUi {
                                         Vec2::new(card_w, card_h),
                                         Sense::click(),
                                     );
-                                    let entry = picker_entry(loc, snap, picker.kind, idx);
+                                    let entry = picker_entry(snap, picker.kind, idx);
                                     let current = match picker.kind {
                                         PickKind::Car => snap.cars[idx].id == current_car,
                                         PickKind::Track => snap.tracks[idx].id == current_track,
@@ -1524,12 +1501,7 @@ struct PickerEntry<'a> {
     subtitle: String,
 }
 
-fn picker_entry<'a>(
-    loc: Locale,
-    snap: &'a UiSnapshot<'_>,
-    kind: PickKind,
-    idx: usize,
-) -> PickerEntry<'a> {
+fn picker_entry<'a>(snap: &'a UiSnapshot<'_>, kind: PickKind, idx: usize) -> PickerEntry<'a> {
     match kind {
         PickKind::Car => {
             let c = &snap.cars[idx];
@@ -1555,7 +1527,7 @@ fn picker_entry<'a>(
                     .as_deref()
                     .or(t.layouts.first().and_then(|l| l.outline.as_deref())),
                 name: &t.name,
-                subtitle: track_subtitle(loc, t, None),
+                subtitle: track_subtitle(t, None),
             }
         }
     }
@@ -1578,7 +1550,7 @@ fn car_subtitle(c: &Car) -> String {
     .join(" · ")
 }
 
-fn track_subtitle(loc: Locale, t: &Track, layout: Option<&TrackLayout>) -> String {
+fn track_subtitle(t: &Track, layout: Option<&TrackLayout>) -> String {
     let mut parts: Vec<String> = Vec::new();
     if !t.country.trim().is_empty() {
         parts.push(t.country.trim().to_string());
@@ -1596,13 +1568,12 @@ fn track_subtitle(loc: Locale, t: &Track, layout: Option<&TrackLayout>) -> Strin
         parts.push(len);
     }
     if layout.is_none() && t.layouts.len() > 1 {
-        parts.push(trf(
-            loc,
+        parts.push(txtf(
             "drive-layouts-n",
             &[("n", &t.layouts.len().to_string())],
         ));
     } else if let Some(n) = pits {
-        parts.push(trf(loc, "drive-pits-n", &[("n", &n.to_string())]));
+        parts.push(txtf("drive-pits-n", &[("n", &n.to_string())]));
     }
     parts.join(" · ")
 }
@@ -1660,9 +1631,9 @@ fn road_estimate(req: &DriveRequest, presets: &[WeatherPreset]) -> i32 {
     road_temperature(req.time_of_day_min, req.ambient_c as f32, coeff).round() as i32
 }
 
-fn weather_name(loc: Locale, req: &DriveRequest, presets: &[WeatherPreset]) -> String {
+fn weather_name(req: &DriveRequest, presets: &[WeatherPreset]) -> String {
     if let Some(kind) = req.weather_type.and_then(weather_kind) {
-        return tr(loc, kind.key).to_string();
+        return txt(kind.key).to_string();
     }
     presets
         .iter()
@@ -2556,15 +2527,15 @@ fn paint_glyph(painter: &Painter, c: Pos2, s: f32, glyph: Glyph, p: &Palette) {
     }
 }
 
-fn show_drive_status(ui: &mut Ui, p: &Palette, loc: Locale, status: &DriveStatus) {
+fn show_drive_status(ui: &mut Ui, p: &Palette, status: &DriveStatus) {
     match status {
         DriveStatus::Idle => return,
         DriveStatus::Running => callout(
             ui,
             p,
             StatusKind::Info,
-            tr(loc, "drive-running"),
-            tr(loc, "drive-running-body"),
+            txt("drive-running"),
+            txt("drive-running-body"),
         ),
         DriveStatus::Finished(out) => {
             let laps = out.laps_completed.to_string();
@@ -2573,9 +2544,8 @@ fn show_drive_status(ui: &mut Ui, p: &Palette, loc: Locale, status: &DriveStatus
                     ui,
                     p,
                     StatusKind::Success,
-                    tr(loc, "drive-finished"),
-                    &trf(
-                        loc,
+                    txt("drive-finished"),
+                    &txtf(
                         "drive-best-lap",
                         &[("lap", &format_lap(ms)), ("laps", &laps)],
                     ),
@@ -2584,24 +2554,24 @@ fn show_drive_status(ui: &mut Ui, p: &Palette, loc: Locale, status: &DriveStatus
                     ui,
                     p,
                     StatusKind::Warning,
-                    tr(loc, "drive-finished"),
-                    &trf(loc, "drive-crashed", &[("code", &code.to_string())]),
+                    txt("drive-finished"),
+                    &txtf("drive-crashed", &[("code", &code.to_string())]),
                 ),
                 _ => callout(
                     ui,
                     p,
                     StatusKind::Success,
-                    tr(loc, "drive-finished"),
-                    &trf(loc, "drive-no-valid-lap", &[("laps", &laps)]),
+                    txt("drive-finished"),
+                    &txtf("drive-no-valid-lap", &[("laps", &laps)]),
                 ),
             }
         }
         DriveStatus::Failed { key, detail } => {
             let body = match detail {
-                Some(d) => format!("{} ({d})", tr(loc, key)),
-                None => tr(loc, key).to_string(),
+                Some(d) => format!("{} ({d})", txt(key)),
+                None => txt(key).to_string(),
             };
-            callout(ui, p, StatusKind::Error, tr(loc, "drive-failed"), &body);
+            callout(ui, p, StatusKind::Error, txt("drive-failed"), &body);
         }
     }
     ui.add_space(Spacing::MD);
@@ -2714,7 +2684,7 @@ mod tests {
     fn every_weather_kind_has_a_glyph_and_label() {
         for k in WEATHER_KINDS {
             let _ = glyph_for_kind(k);
-            assert_ne!(tr(Locale::En, k.key), k.key);
+            assert_ne!(txt(k.key), k.key);
         }
     }
 }

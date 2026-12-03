@@ -103,13 +103,6 @@ enum GallerySection {
     Grid5000,
 }
 
-#[derive(Copy, Clone, PartialEq, Eq)]
-enum LocaleSample {
-    English,
-    GermanExpanded,
-    LatinExtended,
-}
-
 struct FakeCar {
     name: String,
     brand: &'static str,
@@ -123,7 +116,6 @@ struct GalleryApp {
     mode: ThemeMode,
     scale: f32,
     reduce_motion: bool,
-    locale: LocaleSample,
     section: GallerySection,
     show_debug_hud: bool,
 
@@ -168,7 +160,6 @@ impl GalleryApp {
             mode: ThemeMode::Dark,
             scale: 1.0,
             reduce_motion,
-            locale: LocaleSample::English,
             section: GallerySection::Components,
             show_debug_hud: true,
             sample_query: String::new(),
@@ -452,38 +443,6 @@ impl eframe::App for GalleryApp {
 
                 ui.add_space(Spacing::MD);
                 ui.label(
-                    RichText::new("LOCALE TEST")
-                        .font(TypeScale::caption())
-                        .color(p.text_muted),
-                );
-                ui.vertical(|ui| {
-                    if filter_chip(ui, &p, "EN", self.locale == LocaleSample::English).clicked() {
-                        self.locale = LocaleSample::English;
-                    }
-                    if filter_chip(
-                        ui,
-                        &p,
-                        "DE (+30% length)",
-                        self.locale == LocaleSample::GermanExpanded,
-                    )
-                    .clicked()
-                    {
-                        self.locale = LocaleSample::GermanExpanded;
-                    }
-                    if filter_chip(
-                        ui,
-                        &p,
-                        "HU / SR / DE glyphs",
-                        self.locale == LocaleSample::LatinExtended,
-                    )
-                    .clicked()
-                    {
-                        self.locale = LocaleSample::LatinExtended;
-                    }
-                });
-
-                ui.add_space(Spacing::MD);
-                ui.label(
                     RichText::new("GAMEPAD (gilrs)")
                         .font(TypeScale::caption())
                         .color(p.text_muted),
@@ -529,23 +488,11 @@ impl GalleryApp {
     fn show_components_view(&mut self, ui: &mut egui::Ui, p: &Palette, motion: Motion) {
         self.last_visible_items = 0;
 
-        let (drive_cta, disable_cta, search_hint) = match self.locale {
-            LocaleSample::English => (
-                "Drive again",
-                "Disable mod",
-                "Search cars, tracks, servers…",
-            ),
-            LocaleSample::GermanExpanded => (
-                "Erneut fahren (Schnellstart)",
-                "Modifikation deaktivieren",
-                "Fahrzeuge, Strecken, Server durchsuchen…",
-            ),
-            LocaleSample::LatinExtended => (
-                "Különleges ő/ű · Vožnja č/ć/đ",
-                "Überprüfung ä/ö/ü/ß",
-                "Árvíztűrő tükörfúrógép · Čačak · Straße",
-            ),
-        };
+        let (drive_cta, disable_cta, search_hint) = (
+            "Drive again",
+            "Disable mod",
+            "Search cars, tracks, servers…",
+        );
 
         ScrollArea::vertical().show(ui, |ui| {
             ui.label(

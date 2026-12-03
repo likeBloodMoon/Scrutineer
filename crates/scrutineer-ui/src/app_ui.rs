@@ -15,13 +15,13 @@ use crate::components::{
     ButtonVariant, StatusKind, button, callout, debug_hud, empty_state, error_state, filter_chip,
     paint_focus_ring, search_bar, sidebar_nav_item, skeleton_card, status_badge, status_bar,
 };
+use crate::copy::{txt, txtf};
 use crate::filters::{
     BrandPickerEvent, BrandPickerState, facet_chip, show_active_filter_chips,
     show_brand_picker_popover, show_extended_filters,
 };
 use crate::fonts::semibold_family;
 use crate::gamepad::{GamepadInput, NavAction};
-use crate::i18n::{Locale, tr, trf};
 use crate::theme::{Motion, Palette, Radius, Spacing, ThemeMode, TypeScale, apply_theme};
 use scrutineer_launch::{DriveOutcome, DriveRequest, GameFeatures, WeatherPreset};
 
@@ -117,7 +117,7 @@ pub enum UiAction {
         query: String,
     },
     RemoveSmartList(usize),
-    /// Appearance / language settings changed and should be persisted.
+    /// Appearance settings changed and should be persisted.
     SetPreferences(Preferences),
     /// Write `race.ini` and start Assetto Corsa with this session.
     StartDrive(Box<DriveRequest>),
@@ -130,20 +130,19 @@ pub enum DriveStatus {
     Idle,
     Running,
     Finished(DriveOutcome),
-    /// `key` is an i18n message ID; `detail` is untranslated technical detail (e.g. an OS error).
+    /// `key` is a copy ID (see `copy::txt`); `detail` is untranslated technical detail (e.g. an OS error).
     Failed {
         key: &'static str,
         detail: Option<String>,
     },
 }
 
-/// User-facing appearance and language settings, persisted by `apps/desktop`.
+/// User-facing appearance settings, persisted by `apps/desktop`.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Preferences {
     pub theme_mode: ThemeMode,
     pub ui_scale: f32,
     pub reduce_motion: bool,
-    pub locale: Locale,
 }
 
 impl Default for Preferences {
@@ -152,7 +151,6 @@ impl Default for Preferences {
             theme_mode: ThemeMode::Dark,
             ui_scale: 1.0,
             reduce_motion: false,
-            locale: Locale::En,
         }
     }
 }
@@ -166,7 +164,7 @@ pub struct UiSnapshot<'a> {
     pub first_run_complete: bool,
     pub detected_ac_dir: Option<&'a Path>,
     pub detected_docs_dir: Option<&'a Path>,
-    /// Message ID (see `i18n::tr`) describing why the chosen AC folder was rejected.
+    /// Message ID (see `copy::txt`) describing why the chosen AC folder was rejected.
     pub path_error: Option<&'static str>,
     pub scanning: bool,
     pub last_elapsed: Option<Duration>,
@@ -201,7 +199,6 @@ pub struct ScrutineerUi {
     pub theme_mode: ThemeMode,
     pub ui_scale: f32,
     pub reduce_motion: bool,
-    pub locale: Locale,
     pub section: Section,
     pub library_tab: LibraryTab,
     pub view_mode: ViewMode,
@@ -281,7 +278,6 @@ impl ScrutineerUi {
             theme_mode: ThemeMode::Dark,
             ui_scale: 1.0,
             reduce_motion: false,
-            locale: Locale::En,
             section: Section::Library,
             library_tab: LibraryTab::Cars,
             view_mode: ViewMode::Grid,
@@ -342,13 +338,12 @@ impl ScrutineerUi {
         }
     }
 
-    /// Current appearance / language settings.
+    /// Current appearance settings.
     pub fn preferences(&self) -> Preferences {
         Preferences {
             theme_mode: self.theme_mode,
             ui_scale: self.ui_scale,
             reduce_motion: self.reduce_motion,
-            locale: self.locale,
         }
     }
 
@@ -357,7 +352,6 @@ impl ScrutineerUi {
         self.theme_mode = prefs.theme_mode;
         self.ui_scale = prefs.ui_scale.clamp(0.5, 3.0);
         self.reduce_motion = prefs.reduce_motion;
-        self.locale = prefs.locale;
         apply_theme(ctx, self.theme_mode);
     }
 
@@ -500,10 +494,9 @@ impl ScrutineerUi {
             )
             .show(ctx, |ui| {
                 let job_text = if snap.scanning {
-                    tr(self.locale, "status-scanning").to_string()
+                    txt("status-scanning").to_string()
                 } else if let Some(d) = snap.last_elapsed {
-                    trf(
-                        self.locale,
+                    txtf(
                         "status-ready",
                         &[
                             ("cars", &snap.cars.len().to_string()),
@@ -512,7 +505,7 @@ impl ScrutineerUi {
                         ],
                     )
                 } else {
-                    tr(self.locale, "status-idle").to_string()
+                    txt("status-idle").to_string()
                 };
                 status_bar(
                     ui,
@@ -557,7 +550,7 @@ impl ScrutineerUi {
                         ui,
                         &p,
                         motion,
-                        tr(self.locale, sec.msg_id()),
+                        txt(sec.msg_id()),
                         None,
                         self.section == sec,
                     )
@@ -602,7 +595,7 @@ impl ScrutineerUi {
                         ui,
                         &p,
                         ButtonVariant::Secondary,
-                        tr(self.locale, "btn-rescan"),
+                        txt("btn-rescan"),
                         !snap.scanning && snap.detected_ac_dir.is_some(),
                         false,
                     )
@@ -705,7 +698,7 @@ impl ScrutineerUi {
                         &p,
                         StatusKind::Info,
                         "EVO Car Mods Only",
-                        tr(self.locale, "evo-track-scope-notice"),
+                        txt("evo-track-scope-notice"),
                     );
                     ui.add_space(Spacing::MD);
                     let _ = empty_state(
@@ -977,7 +970,7 @@ impl ScrutineerUi {
                             ui.set_max_width(540.0);
                             ui.with_layout(Layout::top_down(Align::LEFT), |ui| {
                                 ui.label(
-                                    RichText::new(tr(self.locale, "first-run-title"))
+                                    RichText::new(txt("first-run-title"))
                                         .font(FontId::new(TypeScale::DISPLAY, semibold_family()))
                                         .color(p.text_primary),
                                 );
@@ -1056,8 +1049,8 @@ impl ScrutineerUi {
                     ui,
                     p,
                     StatusKind::Error,
-                    tr(self.locale, "err-invalid-folder-title"),
-                    tr(self.locale, err),
+                    txt("err-invalid-folder-title"),
+                    txt(err),
                 );
                                 }
 
@@ -1068,7 +1061,7 @@ impl ScrutineerUi {
                                         ui,
                                         p,
                                         ButtonVariant::Primary,
-                                        tr(self.locale, "first-run-confirm"),
+                                        txt("first-run-confirm"),
                                         can_confirm,
                                         can_confirm,
                                     );
@@ -1083,7 +1076,7 @@ impl ScrutineerUi {
                                         ui,
                                         p,
                                         ButtonVariant::Secondary,
-                                        tr(self.locale, "first-run-pick-folder"),
+                                        txt("first-run-pick-folder"),
                                         true,
                                         false,
                                     )
@@ -1117,7 +1110,7 @@ impl ScrutineerUi {
                 (LibraryTab::Cars, "lib-cars", snap.cars.len()),
                 (LibraryTab::Tracks, "lib-tracks", snap.tracks.len()),
             ] {
-                let label = format!("{} ({count})", tr(self.locale, id));
+                let label = format!("{} ({count})", txt(id));
                 if filter_chip(ui, p, &label, self.library_tab == tab).clicked() {
                     self.library_tab = tab;
                     self.focused_pos = 0;
@@ -1149,7 +1142,7 @@ impl ScrutineerUi {
                 p,
                 search_id,
                 &mut self.query,
-                tr(self.locale, "search-placeholder"),
+                txt("search-placeholder"),
                 search_w,
             ) {
                 self.parsed_query = ParsedQuery::parse(&self.query);
@@ -1319,26 +1312,13 @@ impl ScrutineerUi {
             ui.add_space(Spacing::SM);
             let n = snap.warnings.len();
             let banner_text = if n == 1 {
-                tr(self.locale, "warn-broken-metadata-one").to_string()
+                txt("warn-broken-metadata-one").to_string()
             } else {
-                trf(
-                    self.locale,
-                    "warn-broken-metadata",
-                    &[("n", &n.to_string())],
-                )
+                txtf("warn-broken-metadata", &[("n", &n.to_string())])
             };
             ui.horizontal(|ui| {
                 status_badge(ui, p, StatusKind::Warning, &banner_text);
-                if button(
-                    ui,
-                    p,
-                    ButtonVariant::Subtle,
-                    tr(self.locale, "btn-view"),
-                    true,
-                    false,
-                )
-                .clicked()
-                {
+                if button(ui, p, ButtonVariant::Subtle, txt("btn-view"), true, false).clicked() {
                     self.show_warnings = true;
                 }
             });
@@ -1352,9 +1332,9 @@ impl ScrutineerUi {
             if error_state(
                 ui,
                 p,
-                tr(self.locale, "err-ac-not-set-title"),
-                tr(self.locale, "err-ac-not-set-body"),
-                tr(self.locale, "btn-open-settings"),
+                txt("err-ac-not-set-title"),
+                txt("err-ac-not-set-body"),
+                txt("btn-open-settings"),
             ) {
                 self.section = Section::Settings;
             }
@@ -1419,9 +1399,9 @@ impl ScrutineerUi {
             if empty_state(
                 ui,
                 p,
-                tr(self.locale, "empty-cars-title"),
-                tr(self.locale, "empty-cars-body"),
-                Some(tr(self.locale, "btn-clear-filters")),
+                txt("empty-cars-title"),
+                txt("empty-cars-body"),
+                Some(txt("btn-clear-filters")),
             ) {
                 self.query.clear();
                 self.parsed_query = ParsedQuery::default();
@@ -1554,9 +1534,9 @@ impl ScrutineerUi {
             if empty_state(
                 ui,
                 p,
-                tr(self.locale, "empty-tracks-title"),
-                tr(self.locale, "empty-tracks-body"),
-                Some(tr(self.locale, "btn-clear-filters")),
+                txt("empty-tracks-title"),
+                txt("empty-tracks-body"),
+                Some(txt("btn-clear-filters")),
             ) {
                 self.query.clear();
                 self.selected_country = None;
@@ -1727,16 +1707,7 @@ impl ScrutineerUi {
         let is_fav = snap.favorite_cars.contains(&car.id);
         let copied = self.copied_until.is_some_and(|t| Instant::now() < t);
         ui.horizontal_wrapped(|ui| {
-            if button(
-                ui,
-                p,
-                ButtonVariant::Primary,
-                tr(self.locale, "nav-drive"),
-                true,
-                false,
-            )
-            .clicked()
-            {
+            if button(ui, p, ButtonVariant::Primary, txt("nav-drive"), true, false).clicked() {
                 self.drive_form.car_id = car.id.clone();
                 self.drive_form.skin_id = car
                     .skins
@@ -1766,7 +1737,7 @@ impl ScrutineerUi {
                 ui,
                 p,
                 ButtonVariant::Secondary,
-                tr(self.locale, "btn-open-folder"),
+                txt("btn-open-folder"),
                 true,
                 false,
             )
@@ -2086,7 +2057,7 @@ impl ScrutineerUi {
                 ui,
                 p,
                 ButtonVariant::Primary,
-                tr(self.locale, "drive-here"),
+                txt("drive-here"),
                 true,
                 false,
             )
@@ -2117,7 +2088,7 @@ impl ScrutineerUi {
                 ui,
                 p,
                 ButtonVariant::Secondary,
-                tr(self.locale, "btn-open-folder"),
+                txt("btn-open-folder"),
                 true,
                 false,
             )
@@ -2315,7 +2286,7 @@ impl ScrutineerUi {
         ScrollArea::vertical().show(ui, |ui| {
             ui.set_max_width(680.0);
             ui.label(
-                RichText::new(tr(self.locale, "nav-settings"))
+                RichText::new(txt("nav-settings"))
                     .font(FontId::new(TypeScale::TITLE, semibold_family()))
                     .color(p.text_primary),
             );
@@ -2341,8 +2312,8 @@ impl ScrutineerUi {
                     ui,
                     p,
                     StatusKind::Error,
-                    tr(self.locale, "err-invalid-folder-title"),
-                    tr(self.locale, err),
+                    txt("err-invalid-folder-title"),
+                    txt(err),
                 );
             }
 
@@ -2377,20 +2348,6 @@ impl ScrutineerUi {
             });
             ui.add_space(Spacing::XS);
             ui.checkbox(&mut self.reduce_motion, "Reduce motion");
-
-            ui.add_space(Spacing::LG);
-            ui.label(
-                RichText::new("Language")
-                    .font(FontId::new(TypeScale::SUBHEAD, semibold_family()))
-                    .color(p.text_primary),
-            );
-            ui.horizontal_wrapped(|ui| {
-                for loc in Locale::ALL {
-                    if filter_chip(ui, p, loc.label(), self.locale == loc).clicked() {
-                        self.locale = loc;
-                    }
-                }
-            });
 
             ui.add_space(Spacing::LG);
             ui.label(
@@ -2440,7 +2397,7 @@ impl ScrutineerUi {
                         p,
                         id,
                         &mut self.cmd_query,
-                        tr(self.locale, "cmd-palette-placeholder"),
+                        txt("cmd-palette-placeholder"),
                         500.0,
                     );
                     ui.memory_mut(|m| m.request_focus(id));
@@ -3038,7 +2995,6 @@ mod tests {
             theme_mode: ThemeMode::Light,
             ui_scale: 9.0,
             reduce_motion: true,
-            locale: Locale::Hu,
         };
         ui.apply_preferences(&ctx, prefs);
         assert_eq!(

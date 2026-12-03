@@ -35,9 +35,6 @@ pub struct UserState {
     pub ui_scale: Option<f32>,
     #[serde(default)]
     pub reduce_motion: bool,
-    /// `Locale::code()`; `None` means the default.
-    #[serde(default)]
-    pub locale: Option<String>,
     /// Last Quick Drive session, for "Drive again".
     #[serde(default)]
     pub last_drive: Option<scrutineer_launch::DriveRequest>,
@@ -167,13 +164,30 @@ mod tests {
         let path = dir.join("state.json");
         let mut state = UserState::default();
         state.favorite_cars.insert("ks_ferrari_488_gt3".into());
-        state.locale = Some("hu".into());
+        state.ui_scale = Some(1.25);
         state.save_to(&path).unwrap();
         assert!(!path.with_extension("json.tmp").exists());
 
         let loaded = UserState::load_from(&path);
         assert!(loaded.favorite_cars.contains("ks_ferrari_488_gt3"));
-        assert_eq!(loaded.locale.as_deref(), Some("hu"));
+        assert_eq!(loaded.ui_scale, Some(1.25));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn state_from_older_versions_still_loads() {
+        // Files written while Scrutineer had a language setting.
+        let dir = temp_dir("legacy");
+        let path = dir.join("state.json");
+        fs::write(
+            &path,
+            r#"{"favorite_cars":["a"],"locale":"hu","ui_scale":1.5}"#,
+        )
+        .unwrap();
+        let loaded = UserState::load_from(&path);
+        assert!(loaded.favorite_cars.contains("a"));
+        assert_eq!(loaded.ui_scale, Some(1.5));
+        assert!(path.exists(), "a valid legacy file must not be moved aside");
         let _ = fs::remove_dir_all(&dir);
     }
 

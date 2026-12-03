@@ -34,7 +34,7 @@ All UI code lives in `scrutineer-ui` and receives state from `scrutineer-core` v
 | **EVO** | None | `.kspkg` car list + scope notice for EVO tracks |
 | **Settings** | `Folders` · `Appearance` · `Controls` | App settings only; game graphics/FFB later |
 
-### Responsive Breakpoints & German (+30%) Expansion Budget
+### Responsive Breakpoints & Text Headroom
 | Region | 1280×800 (Steam Deck / Laptop) | 2560×1440 (Desktop / 1440p) | Scaling (75%–200%) |
 | --- | --- | --- | --- |
 | Left Sidebar | `184 px` fixed | `220 px` fixed | Scales proportionally; labels wrap or ellipsis only past 180% |
@@ -42,7 +42,7 @@ All UI code lives in `scrutineer-ui` and receives state from `scrutineer-core` v
 | Library Grid Columns | `3` cols (~`232 px` card w/ detail closed, `2`–`3` w/ detail open) | `6`–`7` cols (~`260 px` card) | Computed dynamically: `floor((avail_w + gap) / (236 + gap))` |
 | Status Bar | `28 px` height, compact job text | `28 px` height, full job text + path | Tabular numbers prevent jitter |
 
-**German text budget:** Every button, tab, and sidebar item reserves at least **+30% horizontal headroom** over English (e.g., `"Disabled"` → `"Deaktiviert"`, `"Drive again"` → `"Erneut fahren"`, `"Missing content"` → `"Fehlende Inhalte"`). No fixed-width buttons that clip text.
+**Text headroom:** buttons, tabs and sidebar items size to their label; no fixed-width buttons that clip text (mod names can be long).
 
 ---
 
@@ -264,10 +264,9 @@ All UI code lives in `scrutineer-ui` and receives state from `scrutineer-core` v
 - **Focus rings:** High-contrast 2 px accent focus ring with 2 px offset on every focusable element when navigating by keyboard or gamepad.
 - **Scaling (75%–200%):** Follows OS DPI scale by default, with user multiplier in Settings. Zero overlapping or clipped text at 75%, 100%, 150%, and 200% across both 1280×800 and 2560×1440.
 
-### 4.4 Localization (`fluent`)
-- Every user-visible string is fetched via Fluent message IDs (zero hardcoded English UI strings in `scrutineer-ui`).
-- Initial locale: **English (`en-US`)**. Planned locales supported by the bundled Latin Extended font: **Hungarian (`hu-HU`: `ő`, `ű`)**, **Serbian Latin (`sr-Latn`: `č`, `ć`, `đ`)**, and **German (`de-DE`: `ä`, `ö`, `ü`, `ß`)**.
-- All component layouts are tested against German pseudo-expansion (+30% string length) in the component gallery.
+### 4.4 Language
+- Scrutineer ships in **English only**. All user-visible copy lives in one table, `crates/scrutineer-ui/src/copy.rs` (`txt("key")`, `txtf("key", args)`), so wording can be reviewed and changed in one place.
+- The bundled Inter font still covers Latin Extended, because car, track and driver names in mods use characters such as `ő`, `č`, `ß`.
 
 ---
 

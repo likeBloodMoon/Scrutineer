@@ -142,7 +142,7 @@ Scrutineer's visual language is modelled on **motorsport timing screens and pit-
 
 ## 6. Component Inventory (for `scrutineer-ui` & Gallery)
 
-Every component below will be implemented in `scrutineer-ui` and demonstrated in **Dark & Light**, **75%–200% scale**, **Empty / Loading / Error / Partial** states, and **German +30% length** in `cargo run -p scrutineer-ui --example gallery`:
+Every component below will be implemented in `scrutineer-ui` and demonstrated in **Dark & Light**, **75%–200% scale**, **Empty / Loading / Error / Partial** states in `cargo run -p scrutineer-ui --example gallery`:
 
 1. `Button` (Primary accent, Secondary, Subtle, Destructive — default, hover, focused, disabled)
 2. `TextInput` / `SearchBar` (with clear button and shortcut hint)
