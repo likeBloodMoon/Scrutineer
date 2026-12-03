@@ -1,6 +1,6 @@
 use std::collections::{HashMap, HashSet};
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::{Instant, UNIX_EPOCH};
 
 use rayon::prelude::*;
@@ -15,7 +15,7 @@ type Mtime = (i64, i64);
 
 /// Bump whenever `Car`/`Track` or the fingerprint inputs change, so old rows are discarded
 /// instead of being served with silently defaulted fields.
-const CACHE_SCHEMA_VERSION: i64 = 2;
+const CACHE_SCHEMA_VERSION: i64 = 3;
 
 /// Scan Assetto Corsa content using an SQLite cache keyed by a metadata fingerprint.
 /// Unchanged car/track folders load directly from SQLite without parsing `ui_*.json`.
@@ -178,69 +178,85 @@ impl Fingerprint {
         }
     }
 
-    fn path(&mut self, label: &str, path: &Path) {
-        self.bytes(label.as_bytes());
-        let (secs, nanos, len) = match fs::metadata(path) {
-            Ok(meta) => {
-                let (secs, nanos) = meta
-                    .modified()
-                    .ok()
-                    .and_then(|m| m.duration_since(UNIX_EPOCH).ok())
-                    .map(|d| (d.as_secs(), d.subsec_nanos()))
-                    .unwrap_or((0, 0));
-                (secs, nanos, meta.len())
-            }
-            Err(_) => (u64::MAX, 0, 0),
-        };
-        self.bytes(&secs.to_le_bytes());
-        self.bytes(&nanos.to_le_bytes());
-        self.bytes(&len.to_le_bytes());
-    }
-
     fn finish(self) -> Mtime {
         (self.0 as i64, 0)
     }
 }
 
-fn sorted_subdirs(dir: &Path) -> Vec<std::path::PathBuf> {
-    let mut dirs = list_subdirs(dir);
-    dirs.sort_unstable();
-    dirs
+/// Hash `(name, mtime, size)` of the files in `dir` whose lowercase names are in `files`,
+/// using a single directory enumeration, and return the subdirectories (sorted).
+///
+/// Enumeration matters for speed: on Windows `DirEntry::metadata` comes from the directory
+/// listing itself, while probing each candidate path costs a syscall, and probing missing
+/// files (e.g. `preview.png` when the skin has `preview.jpg`) is the slowest case of all.
+fn hash_dir(fp: &mut Fingerprint, dir: &Path, files: &[&str]) -> Vec<PathBuf> {
+    let Ok(entries) = fs::read_dir(dir) else {
+        fp.bytes(b"\0missing");
+        return Vec::new();
+    };
+    let mut found: Vec<(String, u64, u32, u64)> = Vec::new();
+    let mut subdirs = Vec::new();
+    for entry in entries.flatten() {
+        let Ok(file_type) = entry.file_type() else {
+            continue;
+        };
+        if file_type.is_dir() {
+            subdirs.push(entry.path());
+            continue;
+        }
+        let name = entry.file_name().to_string_lossy().to_ascii_lowercase();
+        if !files.contains(&name.as_str()) {
+            continue;
+        }
+        let Ok(meta) = entry.metadata() else {
+            continue;
+        };
+        let (secs, nanos) = meta
+            .modified()
+            .ok()
+            .and_then(|m| m.duration_since(UNIX_EPOCH).ok())
+            .map(|d| (d.as_secs(), d.subsec_nanos()))
+            .unwrap_or((0, 0));
+        found.push((name, secs, nanos, meta.len()));
+    }
+    found.sort_unstable();
+    for (name, secs, nanos, len) in &found {
+        fp.bytes(name.as_bytes());
+        fp.bytes(&secs.to_le_bytes());
+        fp.bytes(&nanos.to_le_bytes());
+        fp.bytes(&len.to_le_bytes());
+    }
+    subdirs.sort_unstable();
+    subdirs
 }
+
+const CAR_UI_FILES: &[&str] = &["ui_car.json", "preview.jpg", "preview.png", "badge.png"];
+const SKIN_FILES: &[&str] = &["ui_skin.json", "preview.jpg", "preview.png"];
+const TRACK_UI_FILES: &[&str] = &[
+    "ui_track.json",
+    "preview.png",
+    "preview.jpg",
+    "outline_cropped.png",
+    "outline.png",
+];
 
 fn car_fingerprint(dir: &Path) -> Mtime {
     let mut fp = Fingerprint::new();
-    let ui = dir.join("ui");
-    for f in ["ui_car.json", "preview.jpg", "preview.png", "badge.png"] {
-        fp.path(f, &ui.join(f));
-    }
-    for skin in sorted_subdirs(&dir.join("skins")) {
+    hash_dir(&mut fp, &dir.join("ui"), CAR_UI_FILES);
+    for skin in hash_dir(&mut fp, &dir.join("skins"), &[]) {
+        fp.bytes(b"\0skin");
         fp.bytes(skin.file_name().unwrap_or_default().as_encoded_bytes());
-        for f in ["ui_skin.json", "preview.jpg", "preview.png"] {
-            fp.path(f, &skin.join(f));
-        }
+        hash_dir(&mut fp, &skin, SKIN_FILES);
     }
     fp.finish()
 }
 
 fn track_fingerprint(dir: &Path) -> Mtime {
     let mut fp = Fingerprint::new();
-    let ui = dir.join("ui");
-    let files = [
-        "ui_track.json",
-        "preview.png",
-        "preview.jpg",
-        "outline_cropped.png",
-        "outline.png",
-    ];
-    for f in files {
-        fp.path(f, &ui.join(f));
-    }
-    for layout in sorted_subdirs(&ui) {
+    for layout in hash_dir(&mut fp, &dir.join("ui"), TRACK_UI_FILES) {
+        fp.bytes(b"\0layout");
         fp.bytes(layout.file_name().unwrap_or_default().as_encoded_bytes());
-        for f in files {
-            fp.path(f, &layout.join(f));
-        }
+        hash_dir(&mut fp, &layout, TRACK_UI_FILES);
     }
     fp.finish()
 }
