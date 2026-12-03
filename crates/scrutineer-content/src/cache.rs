@@ -10,10 +10,15 @@ use scrutineer_paths::AcPaths;
 use crate::model::{Car, ScanReport, Track};
 use crate::scan::{cmp_ignore_ascii_case, list_subdirs, scan_car, scan_track};
 
+/// Fingerprint of every file the scanner reads for one car/track folder.
 type Mtime = (i64, i64);
 
-/// Scan Assetto Corsa content using an mtime-keyed SQLite cache.
-/// Unchanged car/track folders load directly from SQLite without touching `ui_*.json` or `skins/`.
+/// Bump whenever `Car`/`Track` or the fingerprint inputs change, so old rows are discarded
+/// instead of being served with silently defaulted fields.
+const CACHE_SCHEMA_VERSION: i64 = 2;
+
+/// Scan Assetto Corsa content using an SQLite cache keyed by a metadata fingerprint.
+/// Unchanged car/track folders load directly from SQLite without parsing `ui_*.json`.
 pub fn scan_library_cached(paths: &AcPaths, db_path: &Path) -> ScanReport {
     let start = Instant::now();
     let conn = open_cache(db_path).ok();
@@ -121,10 +126,11 @@ fn resolve_car(
         .file_name()
         .map(|s| s.to_string_lossy().into_owned())
         .unwrap_or_default();
-    let mtime = content_mtime(dir, &["ui", "ui/ui_car.json", "skins"]);
+    let mtime = car_fingerprint(dir);
     if let Some((cached_mtime, payload)) = cached.get(&("car".to_string(), id))
         && *cached_mtime == mtime
         && let Ok(car) = serde_json::from_str::<Car>(payload)
+        && car.dir == dir
     {
         return ItemOutcome::Hit(car);
     }
@@ -142,10 +148,11 @@ fn resolve_track(
         .file_name()
         .map(|s| s.to_string_lossy().into_owned())
         .unwrap_or_default();
-    let mtime = content_mtime(dir, &["ui", "ui/ui_track.json"]);
+    let mtime = track_fingerprint(dir);
     if let Some((cached_mtime, payload)) = cached.get(&("track".to_string(), id))
         && *cached_mtime == mtime
         && let Ok(track) = serde_json::from_str::<Track>(payload)
+        && track.dir == dir
     {
         return ItemOutcome::Hit(track);
     }
@@ -155,28 +162,87 @@ fn resolve_track(
     }
 }
 
-fn content_mtime(root: &Path, subpaths: &[&str]) -> Mtime {
-    let mut best = path_mtime(root);
-    for rel in subpaths {
-        let m = path_mtime(&root.join(rel));
-        if m > best {
-            best = m;
+/// Order-sensitive FNV-1a fingerprint over (name, mtime, size) of each input file.
+/// Unlike "newest mtime", this also changes when a file is replaced by an older copy.
+struct Fingerprint(u64);
+
+impl Fingerprint {
+    fn new() -> Self {
+        Self(0xcbf2_9ce4_8422_2325)
+    }
+
+    fn bytes(&mut self, data: &[u8]) {
+        for &b in data {
+            self.0 ^= u64::from(b);
+            self.0 = self.0.wrapping_mul(0x0100_0000_01b3);
         }
     }
-    best
+
+    fn path(&mut self, label: &str, path: &Path) {
+        self.bytes(label.as_bytes());
+        let (secs, nanos, len) = match fs::metadata(path) {
+            Ok(meta) => {
+                let (secs, nanos) = meta
+                    .modified()
+                    .ok()
+                    .and_then(|m| m.duration_since(UNIX_EPOCH).ok())
+                    .map(|d| (d.as_secs(), d.subsec_nanos()))
+                    .unwrap_or((0, 0));
+                (secs, nanos, meta.len())
+            }
+            Err(_) => (u64::MAX, 0, 0),
+        };
+        self.bytes(&secs.to_le_bytes());
+        self.bytes(&nanos.to_le_bytes());
+        self.bytes(&len.to_le_bytes());
+    }
+
+    fn finish(self) -> Mtime {
+        (self.0 as i64, 0)
+    }
 }
 
-fn path_mtime(path: &Path) -> Mtime {
-    let Ok(meta) = fs::metadata(path) else {
-        return (0, 0);
-    };
-    let Ok(modified) = meta.modified() else {
-        return (0, 0);
-    };
-    match modified.duration_since(UNIX_EPOCH) {
-        Ok(d) => (d.as_secs() as i64, i64::from(d.subsec_nanos())),
-        Err(_) => (0, 0),
+fn sorted_subdirs(dir: &Path) -> Vec<std::path::PathBuf> {
+    let mut dirs = list_subdirs(dir);
+    dirs.sort_unstable();
+    dirs
+}
+
+fn car_fingerprint(dir: &Path) -> Mtime {
+    let mut fp = Fingerprint::new();
+    let ui = dir.join("ui");
+    for f in ["ui_car.json", "preview.jpg", "preview.png", "badge.png"] {
+        fp.path(f, &ui.join(f));
     }
+    for skin in sorted_subdirs(&dir.join("skins")) {
+        fp.bytes(skin.file_name().unwrap_or_default().as_encoded_bytes());
+        for f in ["ui_skin.json", "preview.jpg", "preview.png"] {
+            fp.path(f, &skin.join(f));
+        }
+    }
+    fp.finish()
+}
+
+fn track_fingerprint(dir: &Path) -> Mtime {
+    let mut fp = Fingerprint::new();
+    let ui = dir.join("ui");
+    let files = [
+        "ui_track.json",
+        "preview.png",
+        "preview.jpg",
+        "outline_cropped.png",
+        "outline.png",
+    ];
+    for f in files {
+        fp.path(f, &ui.join(f));
+    }
+    for layout in sorted_subdirs(&ui) {
+        fp.bytes(layout.file_name().unwrap_or_default().as_encoded_bytes());
+        for f in files {
+            fp.path(f, &layout.join(f));
+        }
+    }
+    fp.finish()
 }
 
 fn open_cache(db_path: &Path) -> rusqlite::Result<Connection> {
@@ -186,8 +252,15 @@ fn open_cache(db_path: &Path) -> rusqlite::Result<Connection> {
     let conn = Connection::open(db_path)?;
     conn.execute_batch(
         "PRAGMA journal_mode = WAL;
-         PRAGMA synchronous = NORMAL;
-         CREATE TABLE IF NOT EXISTS content_cache (
+         PRAGMA synchronous = NORMAL;",
+    )?;
+    let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+    if version != CACHE_SCHEMA_VERSION {
+        conn.execute_batch("DROP TABLE IF EXISTS content_cache;")?;
+        conn.pragma_update(None, "user_version", CACHE_SCHEMA_VERSION)?;
+    }
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS content_cache (
              kind TEXT NOT NULL,
              id TEXT NOT NULL,
              mtime_secs INTEGER NOT NULL,
@@ -279,6 +352,29 @@ mod tests {
         assert_eq!(r2.cars.len(), 1);
         assert_eq!(r2.tracks.len(), 1);
         assert_eq!(r2.cache_hits, 2);
+
+        // Editing a layout's ui_track.json (not the root one) must invalidate the track.
+        let layout = track_ui.join("gp");
+        fs::create_dir_all(&layout).unwrap();
+        fs::write(layout.join("ui_track.json"), r#"{"name":"Spa GP"}"#).unwrap();
+        let r3 = scan_library_cached(&paths, &db);
+        assert_eq!(r3.cache_hits, 1);
+        assert_eq!(r3.tracks[0].layouts.len(), 1);
+
+        fs::write(layout.join("ui_track.json"), r#"{"name":"Spa GP 2024"}"#).unwrap();
+        let r4 = scan_library_cached(&paths, &db);
+        assert_eq!(r4.cache_hits, 1);
+        assert_eq!(r4.tracks[0].layouts[0].name, "Spa GP 2024");
+
+        // Same for a skin's ui_skin.json.
+        let skin = root.join("content/cars/test_gt3/skins/red");
+        fs::create_dir_all(&skin).unwrap();
+        fs::write(skin.join("ui_skin.json"), r#"{"skinname":"Red"}"#).unwrap();
+        let r5 = scan_library_cached(&paths, &db);
+        assert_eq!(r5.cars[0].skins[0].name, "Red");
+        fs::write(skin.join("ui_skin.json"), r#"{"skinname":"Crimson"}"#).unwrap();
+        let r6 = scan_library_cached(&paths, &db);
+        assert_eq!(r6.cars[0].skins[0].name, "Crimson");
 
         let _ = fs::remove_dir_all(&root);
     }

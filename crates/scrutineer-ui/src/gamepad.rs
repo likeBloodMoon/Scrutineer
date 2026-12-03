@@ -42,6 +42,12 @@ impl GamepadInput {
         }
     }
 
+    pub fn is_connected(&self) -> bool {
+        self.gilrs
+            .as_ref()
+            .is_some_and(|g| g.gamepads().any(|(_, gp)| gp.is_connected()))
+    }
+
     pub fn connected_name(&self) -> Option<String> {
         let gilrs = self.gilrs.as_ref()?;
         gilrs

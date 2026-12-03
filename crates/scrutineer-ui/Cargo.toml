@@ -7,9 +7,9 @@ license.workspace = true
 [dependencies]
 egui.workspace = true
 gilrs.workspace = true
-nucleo-matcher.workspace = true
 scrutineer-content = { path = "../scrutineer-content" }
 
 [dev-dependencies]
+nucleo-matcher.workspace = true
 eframe.workspace = true
 image.workspace = true

@@ -1,4 +1,4 @@
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -8,7 +8,7 @@ use egui::{
 };
 use scrutineer_content::{
     Car, CarSort, FacetCounts, ParsedQuery, SearchEngine, SourceKind, Track, TrackFilter,
-    TrackSort, autocomplete_query, build_auto_brand_map, evaluate_car_query,
+    TrackSort, autocomplete_query, build_auto_brand_map, build_car_brands, evaluate_car_query,
 };
 
 use crate::components::{
@@ -21,7 +21,7 @@ use crate::filters::{
 };
 use crate::fonts::semibold_family;
 use crate::gamepad::{GamepadInput, NavAction};
-use crate::i18n::{Locale, tr};
+use crate::i18n::{Locale, tr, trf};
 use crate::theme::{Motion, Palette, Radius, Spacing, ThemeMode, TypeScale, apply_theme};
 
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
@@ -105,17 +105,50 @@ pub enum UiAction {
     ToggleFavoriteCar(String),
     ToggleFavoriteTrack(String),
     SetDetailPanelWidth(f32),
-    SetBrandAlias { key: String, display_name: String },
-    PinSmartList { name: String, query: String },
+    SetBrandAlias {
+        key: String,
+        display_name: String,
+    },
+    PinSmartList {
+        name: String,
+        query: String,
+    },
     RemoveSmartList(usize),
+    /// Appearance / language settings changed and should be persisted.
+    SetPreferences(Preferences),
+}
+
+/// User-facing appearance and language settings, persisted by `apps/desktop`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Preferences {
+    pub theme_mode: ThemeMode,
+    pub ui_scale: f32,
+    pub reduce_motion: bool,
+    pub locale: Locale,
+}
+
+impl Default for Preferences {
+    fn default() -> Self {
+        Self {
+            theme_mode: ThemeMode::Dark,
+            ui_scale: 1.0,
+            reduce_motion: false,
+            locale: Locale::En,
+        }
+    }
 }
 
 /// Read-only snapshot passed from `apps/desktop` (`scrutineer-core`) into `scrutineer-ui`.
 pub struct UiSnapshot<'a> {
+    /// Bumped by the host whenever `cars` / `tracks` are replaced (e.g. after a rescan).
+    pub data_generation: u64,
+    /// Bumped by the host whenever favourites or brand aliases change.
+    pub state_generation: u64,
     pub first_run_complete: bool,
     pub detected_ac_dir: Option<&'a Path>,
     pub detected_docs_dir: Option<&'a Path>,
-    pub path_error: Option<&'a str>,
+    /// Message ID (see `i18n::tr`) describing why the chosen AC folder was rejected.
+    pub path_error: Option<&'static str>,
     pub scanning: bool,
     pub last_elapsed: Option<Duration>,
     pub platform_label: &'a str,
@@ -156,15 +189,25 @@ pub struct ScrutineerUi {
     brand_picker_anchor: Pos2,
     pub show_more_filters: bool,
 
-    auto_brands: HashMap<String, String>,
+    car_brands: Vec<(String, String)>,
     pub facets: FacetCounts,
     countries: Vec<String>,
     search: SearchEngine,
     filtered_cars: Vec<usize>,
     filtered_tracks: Vec<usize>,
     filters_dirty: bool,
-    last_data_len: (usize, usize),
-    last_alias_len: usize,
+    last_data_generation: Option<u64>,
+    last_state_generation: Option<u64>,
+    /// IDs of the selected car/track, so selection survives rescans that reorder the library.
+    selected_car_id: Option<String>,
+    selected_track_id: Option<String>,
+    synced_selection: (Option<usize>, Option<usize>),
+    scroll_to_focus: bool,
+    last_scroll_offset: f32,
+    last_view_height: f32,
+    cmd_cache_query: Option<String>,
+    cmd_car_hits: Vec<usize>,
+    cmd_track_hits: Vec<usize>,
 
     pub selected_car: Option<usize>,
     pub selected_skin: usize,
@@ -219,15 +262,24 @@ impl ScrutineerUi {
             brand_picker: BrandPickerState::default(),
             brand_picker_anchor: Pos2::new(220.0, 96.0),
             show_more_filters: false,
-            auto_brands: HashMap::new(),
+            car_brands: Vec::new(),
             facets: FacetCounts::default(),
             countries: Vec::new(),
             search: SearchEngine::new(),
             filtered_cars: Vec::new(),
             filtered_tracks: Vec::new(),
             filters_dirty: true,
-            last_data_len: (0, 0),
-            last_alias_len: 0,
+            last_data_generation: None,
+            last_state_generation: None,
+            selected_car_id: None,
+            selected_track_id: None,
+            synced_selection: (None, None),
+            scroll_to_focus: false,
+            last_scroll_offset: 0.0,
+            last_view_height: 0.0,
+            cmd_cache_query: None,
+            cmd_car_hits: Vec::new(),
+            cmd_track_hits: Vec::new(),
             selected_car: None,
             selected_skin: 0,
             show_all_skins: false,
@@ -251,7 +303,63 @@ impl ScrutineerUi {
         }
     }
 
+    /// Current appearance / language settings.
+    pub fn preferences(&self) -> Preferences {
+        Preferences {
+            theme_mode: self.theme_mode,
+            ui_scale: self.ui_scale,
+            reduce_motion: self.reduce_motion,
+            locale: self.locale,
+        }
+    }
+
+    /// Restore persisted settings (call once at startup, before the first frame).
+    pub fn apply_preferences(&mut self, ctx: &egui::Context, prefs: Preferences) {
+        self.theme_mode = prefs.theme_mode;
+        self.ui_scale = prefs.ui_scale.clamp(0.5, 3.0);
+        self.reduce_motion = prefs.reduce_motion;
+        self.locale = prefs.locale;
+        apply_theme(ctx, self.theme_mode);
+    }
+
     pub fn update<'a, F>(
+        &mut self,
+        ctx: &egui::Context,
+        snap: &UiSnapshot<'a>,
+        get_thumb: F,
+    ) -> Vec<UiAction>
+    where
+        F: FnMut(&Path) -> Option<TextureHandle>,
+    {
+        let prefs_before = self.preferences();
+        let mut actions = self.update_frame(ctx, snap, get_thumb);
+
+        let prefs = self.preferences();
+        if prefs != prefs_before {
+            actions.push(UiAction::SetPreferences(prefs));
+        }
+
+        // Remember the selected IDs so the selection survives a rescan that reorders data.
+        if self.synced_selection != (self.selected_car, self.selected_track) {
+            self.synced_selection = (self.selected_car, self.selected_track);
+            self.selected_car_id = self
+                .selected_car
+                .and_then(|i| snap.cars.get(i))
+                .map(|c| c.id.clone());
+            self.selected_track_id = self
+                .selected_track
+                .and_then(|i| snap.tracks.get(i))
+                .map(|t| t.id.clone());
+        }
+
+        // egui only repaints on window input; keep polling while a controller is attached.
+        if self.gamepad.is_connected() {
+            ctx.request_repaint_after(Duration::from_millis(33));
+        }
+        actions
+    }
+
+    fn update_frame<'a, F>(
         &mut self,
         ctx: &egui::Context,
         snap: &UiSnapshot<'a>,
@@ -266,20 +374,38 @@ impl ScrutineerUi {
 
         let mut actions = Vec::new();
 
-        // Refresh facets & filtered indices whenever scan data or brand aliases change.
-        if (snap.cars.len(), snap.tracks.len()) != self.last_data_len
-            || snap.brand_aliases.len() != self.last_alias_len
-        {
-            self.last_data_len = (snap.cars.len(), snap.tracks.len());
-            self.last_alias_len = snap.brand_aliases.len();
-            self.auto_brands = build_auto_brand_map(snap.cars);
+        // Refresh facets & filtered indices whenever scan data, favourites or aliases change.
+        let data_changed = self.last_data_generation != Some(snap.data_generation);
+        let state_changed = self.last_state_generation != Some(snap.state_generation);
+        if data_changed {
+            self.last_data_generation = Some(snap.data_generation);
             self.countries = unique_sorted(snap.tracks.iter().map(|t| t.country.as_str()));
-            if self.selected_car.is_none() && !snap.cars.is_empty() {
-                self.selected_car = Some(0);
+            // Indices are only valid for the previous data: re-resolve selection by ID.
+            self.selected_car = self
+                .selected_car_id
+                .as_deref()
+                .and_then(|id| snap.cars.iter().position(|c| c.id == id))
+                .or((!snap.cars.is_empty()).then_some(0));
+            self.selected_track = self
+                .selected_track_id
+                .as_deref()
+                .and_then(|id| snap.tracks.iter().position(|t| t.id == id))
+                .or((!snap.tracks.is_empty()).then_some(0));
+            if self
+                .selected_car
+                .is_none_or(|i| snap.cars[i].skins.len() <= self.selected_skin)
+            {
+                self.selected_skin = 0;
             }
-            if self.selected_track.is_none() && !snap.tracks.is_empty() {
-                self.selected_track = Some(0);
+            if self
+                .selected_track
+                .is_none_or(|i| snap.tracks[i].layouts.len() <= self.selected_layout)
+            {
+                self.selected_layout = 0;
             }
+            self.multi_selected_cars.clear();
+            self.focused_pos = 0;
+            self.cmd_cache_query = None;
             if let Some(dir) = snap.detected_ac_dir {
                 let s = dir.to_string_lossy().into_owned();
                 if self.first_run_path_input.is_empty() {
@@ -289,6 +415,11 @@ impl ScrutineerUi {
                     self.settings_path_input = s;
                 }
             }
+        }
+        if data_changed || state_changed {
+            self.last_state_generation = Some(snap.state_generation);
+            let auto_brands = build_auto_brand_map(snap.cars);
+            self.car_brands = build_car_brands(snap.cars, &auto_brands, snap.brand_aliases);
             self.filters_dirty = true;
         }
         if self.filters_dirty {
@@ -330,16 +461,19 @@ impl ScrutineerUi {
             )
             .show(ctx, |ui| {
                 let job_text = if snap.scanning {
-                    "Scanning library…".to_string()
+                    tr(self.locale, "status-scanning").to_string()
                 } else if let Some(d) = snap.last_elapsed {
-                    format!(
-                        "Ready · {} cars, {} tracks ({:.0} ms)",
-                        snap.cars.len(),
-                        snap.tracks.len(),
-                        d.as_secs_f64() * 1000.0
+                    trf(
+                        self.locale,
+                        "status-ready",
+                        &[
+                            ("cars", &snap.cars.len().to_string()),
+                            ("tracks", &snap.tracks.len().to_string()),
+                            ("ms", &format!("{:.0}", d.as_secs_f64() * 1000.0)),
+                        ],
                     )
                 } else {
-                    "Idle".to_string()
+                    tr(self.locale, "status-idle").to_string()
                 };
                 status_bar(
                     ui,
@@ -610,22 +744,29 @@ impl ScrutineerUi {
             SourceFilter::Official => SourceKind::Official,
             SourceFilter::Mod => SourceKind::Mod,
         };
+        if self.car_brands.len() != snap.cars.len() {
+            let auto_brands = build_auto_brand_map(snap.cars);
+            self.car_brands = build_car_brands(snap.cars, &auto_brands, snap.brand_aliases);
+        }
         let (cars, facets) = evaluate_car_query(
             snap.cars,
+            &self.car_brands,
             &self.parsed_query,
             src,
             self.favorites_only.then_some(snap.favorite_cars),
             self.car_sort,
-            &self.auto_brands,
-            snap.brand_aliases,
         );
         self.filtered_cars = cars;
         self.facets = facets;
+        let len = self.active_list_len();
+        self.focused_pos = self.focused_pos.min(len.saturating_sub(1));
 
+        // Car-only tokens (brand:, power>, …) must not leak into the track text search.
+        let track_text = self.parsed_query.free_text();
         self.filtered_tracks = self.search.filter_tracks(
             snap.tracks,
             &TrackFilter {
-                query: &self.query,
+                query: &track_text,
                 country: self.selected_country.as_deref(),
                 favorites: self.favorites_only.then_some(snap.favorite_tracks),
                 sort: self.track_sort,
@@ -653,7 +794,11 @@ impl ScrutineerUi {
         if !typing && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Questionmark)) {
             self.show_shortcuts = !self.show_shortcuts;
         }
-        if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
+        // The brand picker popover owns Escape and the arrow keys while it is open.
+        let picker_open = self.brand_picker.open
+            && self.section == Section::Library
+            && self.library_tab == LibraryTab::Cars;
+        if !picker_open && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
             if self.show_cmd_palette {
                 self.show_cmd_palette = false;
             } else if self.show_shortcuts {
@@ -678,7 +823,8 @@ impl ScrutineerUi {
                 };
             }
             // Left/Right cycles skins on the selected car in Library.
-            if self.section == Section::Library
+            if !picker_open
+                && self.section == Section::Library
                 && self.library_tab == LibraryTab::Cars
                 && let Some(car) = self.selected_car.and_then(|i| snap.cars.get(i))
                 && !car.skins.is_empty()
@@ -707,6 +853,7 @@ impl ScrutineerUi {
         // Poll gilrs gamepad
         let gp_actions = self.gamepad.poll();
         if !gp_actions.is_empty() {
+            self.scroll_to_focus = true;
             for act in gp_actions {
                 match act {
                     NavAction::PrevSection => {
@@ -868,7 +1015,13 @@ impl ScrutineerUi {
 
                                 if let Some(err) = snap.path_error {
                                     ui.add_space(Spacing::SM);
-                                    callout(ui, p, StatusKind::Error, "Invalid folder", err);
+                                    callout(
+                    ui,
+                    p,
+                    StatusKind::Error,
+                    tr(self.locale, "err-invalid-folder-title"),
+                    tr(self.locale, err),
+                );
                                 }
 
                                 ui.add_space(Spacing::XL);
@@ -1129,13 +1282,26 @@ impl ScrutineerUi {
             ui.add_space(Spacing::SM);
             let n = snap.warnings.len();
             let banner_text = if n == 1 {
-                "1 car has broken metadata".to_string()
+                tr(self.locale, "warn-broken-metadata-one").to_string()
             } else {
-                format!("{n} cars have broken metadata")
+                trf(
+                    self.locale,
+                    "warn-broken-metadata",
+                    &[("n", &n.to_string())],
+                )
             };
             ui.horizontal(|ui| {
                 status_badge(ui, p, StatusKind::Warning, &banner_text);
-                if button(ui, p, ButtonVariant::Subtle, "View", true, false).clicked() {
+                if button(
+                    ui,
+                    p,
+                    ButtonVariant::Subtle,
+                    tr(self.locale, "btn-view"),
+                    true,
+                    false,
+                )
+                .clicked()
+                {
                     self.show_warnings = true;
                 }
             });
@@ -1149,9 +1315,9 @@ impl ScrutineerUi {
             if error_state(
                 ui,
                 p,
-                "Assetto Corsa folder not set",
-                "Select your Assetto Corsa install directory in Settings to scan your library.",
-                "Open Settings",
+                tr(self.locale, "err-ac-not-set-title"),
+                tr(self.locale, "err-ac-not-set-body"),
+                tr(self.locale, "btn-open-settings"),
             ) {
                 self.section = Section::Settings;
             }
@@ -1177,6 +1343,29 @@ impl ScrutineerUi {
         }
     }
 
+    /// Vertical collection scroll area that, after gamepad navigation, scrolls just enough
+    /// to bring the focused row (`stride` px per row) into view.
+    fn focus_scroll_area(&mut self, stride: f32, focus_row: usize) -> ScrollArea {
+        let mut area = ScrollArea::vertical().auto_shrink([false; 2]);
+        if std::mem::take(&mut self.scroll_to_focus) {
+            let top = focus_row as f32 * stride;
+            let bottom = top + stride;
+            if top < self.last_scroll_offset {
+                area = area.vertical_scroll_offset(top);
+            } else if self.last_view_height > 0.0
+                && bottom > self.last_scroll_offset + self.last_view_height
+            {
+                area = area.vertical_scroll_offset(bottom - self.last_view_height);
+            }
+        }
+        area
+    }
+
+    fn record_scroll<R>(&mut self, out: &egui::scroll_area::ScrollAreaOutput<R>) {
+        self.last_scroll_offset = out.state.offset.y;
+        self.last_view_height = out.inner_rect.height();
+    }
+
     fn show_car_collection<'a, F>(
         &mut self,
         ui: &mut Ui,
@@ -1193,8 +1382,8 @@ impl ScrutineerUi {
             if empty_state(
                 ui,
                 p,
-                "No cars match your filter",
-                "Try clearing your search or switching back to All sources.",
+                tr(self.locale, "empty-cars-title"),
+                tr(self.locale, "empty-cars-body"),
                 Some(tr(self.locale, "btn-clear-filters")),
             ) {
                 self.query.clear();
@@ -1220,96 +1409,93 @@ impl ScrutineerUi {
                 let card_h = img_h + 58.0;
                 let total_rows = self.filtered_cars.len().div_ceil(cols);
 
-                ScrollArea::vertical().auto_shrink([false; 2]).show_rows(
-                    ui,
-                    card_h + gap,
-                    total_rows,
-                    |ui, range| {
-                        for row in range {
-                            ui.horizontal(|ui| {
-                                ui.spacing_mut().item_spacing.x = gap;
-                                for col in 0..cols {
-                                    let pos = row * cols + col;
-                                    let Some(&car_idx) = self.filtered_cars.get(pos) else {
-                                        break;
-                                    };
-                                    visible += 1;
-                                    let car = &snap.cars[car_idx];
-                                    let subtitle =
-                                        join_meta(&[&car.brand, &car.class, &car.specs.bhp]);
-                                    let tex = car.preview.as_deref().and_then(&mut *get_thumb);
-                                    let resp = draw_real_card(
-                                        ui,
-                                        p,
-                                        motion,
-                                        Id::new(("car_card", car_idx)),
-                                        &car.name,
-                                        &subtitle,
-                                        tex.as_ref(),
-                                        self.selected_car == Some(car_idx),
-                                        self.multi_selected_cars.contains(&car_idx),
-                                        self.focused_pos == pos,
-                                        Vec2::new(card_w, card_h),
-                                        img_h,
-                                    );
-                                    if resp.clicked() {
-                                        self.focused_pos = pos;
-                                        if ctrl_down {
-                                            if !self.multi_selected_cars.remove(&car_idx) {
-                                                self.multi_selected_cars.insert(car_idx);
-                                            }
-                                        } else {
-                                            self.selected_car = Some(car_idx);
-                                            self.selected_skin = 0;
-                                            self.show_all_skins = false;
-                                            self.expand_description = false;
+                let area = self.focus_scroll_area(
+                    card_h + gap + ui.spacing().item_spacing.y,
+                    self.focused_pos / cols,
+                );
+                let out = area.show_rows(ui, card_h + gap, total_rows, |ui, range| {
+                    for row in range {
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = gap;
+                            for col in 0..cols {
+                                let pos = row * cols + col;
+                                let Some(&car_idx) = self.filtered_cars.get(pos) else {
+                                    break;
+                                };
+                                visible += 1;
+                                let car = &snap.cars[car_idx];
+                                let subtitle = join_meta(&[&car.brand, &car.class, &car.specs.bhp]);
+                                let tex = car.preview.as_deref().and_then(&mut *get_thumb);
+                                let resp = draw_real_card(
+                                    ui,
+                                    p,
+                                    motion,
+                                    Id::new(("car_card", car_idx)),
+                                    &car.name,
+                                    &subtitle,
+                                    tex.as_ref(),
+                                    self.selected_car == Some(car_idx),
+                                    self.multi_selected_cars.contains(&car_idx),
+                                    self.focused_pos == pos,
+                                    Vec2::new(card_w, card_h),
+                                    img_h,
+                                );
+                                if resp.clicked() {
+                                    self.focused_pos = pos;
+                                    if ctrl_down {
+                                        if !self.multi_selected_cars.remove(&car_idx) {
+                                            self.multi_selected_cars.insert(car_idx);
                                         }
+                                    } else {
+                                        self.selected_car = Some(car_idx);
+                                        self.selected_skin = 0;
+                                        self.show_all_skins = false;
+                                        self.expand_description = false;
                                     }
                                 }
-                            });
-                            ui.add_space(gap - ui.spacing().item_spacing.y);
-                        }
-                    },
-                );
+                            }
+                        });
+                        ui.add_space(gap - ui.spacing().item_spacing.y);
+                    }
+                });
+                self.record_scroll(&out);
             }
             ViewMode::List => {
                 self.last_cols = 1;
                 let row_h = 60.0;
-                ScrollArea::vertical().auto_shrink([false; 2]).show_rows(
-                    ui,
-                    row_h,
-                    self.filtered_cars.len(),
-                    |ui, range| {
-                        for pos in range {
-                            let car_idx = self.filtered_cars[pos];
-                            visible += 1;
-                            let car = &snap.cars[car_idx];
-                            let subtitle = join_meta(&[&car.brand, &car.class, &car.specs.bhp]);
-                            let tex = car.preview.as_deref().and_then(&mut *get_thumb);
-                            if draw_real_row(
-                                ui,
-                                p,
-                                motion,
-                                Id::new(("car_row", car_idx)),
-                                &car.name,
-                                &subtitle,
-                                &format!("{} skins", car.skins.len()),
-                                tex.as_ref(),
-                                self.selected_car == Some(car_idx),
-                                self.focused_pos == pos,
-                                row_h - 6.0,
-                            )
-                            .clicked()
-                            {
-                                self.focused_pos = pos;
-                                self.selected_car = Some(car_idx);
-                                self.selected_skin = 0;
-                                self.show_all_skins = false;
-                                self.expand_description = false;
-                            }
+                let area =
+                    self.focus_scroll_area(row_h + ui.spacing().item_spacing.y, self.focused_pos);
+                let out = area.show_rows(ui, row_h, self.filtered_cars.len(), |ui, range| {
+                    for pos in range {
+                        let car_idx = self.filtered_cars[pos];
+                        visible += 1;
+                        let car = &snap.cars[car_idx];
+                        let subtitle = join_meta(&[&car.brand, &car.class, &car.specs.bhp]);
+                        let tex = car.preview.as_deref().and_then(&mut *get_thumb);
+                        if draw_real_row(
+                            ui,
+                            p,
+                            motion,
+                            Id::new(("car_row", car_idx)),
+                            &car.name,
+                            &subtitle,
+                            &format!("{} skins", car.skins.len()),
+                            tex.as_ref(),
+                            self.selected_car == Some(car_idx),
+                            self.focused_pos == pos,
+                            row_h - 6.0,
+                        )
+                        .clicked()
+                        {
+                            self.focused_pos = pos;
+                            self.selected_car = Some(car_idx);
+                            self.selected_skin = 0;
+                            self.show_all_skins = false;
+                            self.expand_description = false;
                         }
-                    },
-                );
+                    }
+                });
+                self.record_scroll(&out);
             }
         }
         self.last_visible_items = visible;
@@ -1331,8 +1517,8 @@ impl ScrutineerUi {
             if empty_state(
                 ui,
                 p,
-                "No tracks match your filter",
-                "Try clearing your search or country filter.",
+                tr(self.locale, "empty-tracks-title"),
+                tr(self.locale, "empty-tracks-body"),
                 Some(tr(self.locale, "btn-clear-filters")),
             ) {
                 self.query.clear();
@@ -1355,91 +1541,89 @@ impl ScrutineerUi {
                 let card_h = img_h + 58.0;
                 let total_rows = self.filtered_tracks.len().div_ceil(cols);
 
-                ScrollArea::vertical().auto_shrink([false; 2]).show_rows(
-                    ui,
-                    card_h + gap,
-                    total_rows,
-                    |ui, range| {
-                        for row in range {
-                            ui.horizontal(|ui| {
-                                ui.spacing_mut().item_spacing.x = gap;
-                                for col in 0..cols {
-                                    let pos = row * cols + col;
-                                    let Some(&track_idx) = self.filtered_tracks.get(pos) else {
-                                        break;
-                                    };
-                                    visible += 1;
-                                    let track = &snap.tracks[track_idx];
-                                    let subtitle =
-                                        join_meta(&[&track.country, &track.city, &track.length]);
-                                    let tex = track.preview.as_deref().and_then(&mut *get_thumb);
-                                    let resp = draw_real_card(
-                                        ui,
-                                        p,
-                                        motion,
-                                        Id::new(("track_card", track_idx)),
-                                        &track.name,
-                                        &subtitle,
-                                        tex.as_ref(),
-                                        self.selected_track == Some(track_idx),
-                                        false,
-                                        self.focused_pos == pos,
-                                        Vec2::new(card_w, card_h),
-                                        img_h,
-                                    );
-                                    if resp.clicked() {
-                                        self.focused_pos = pos;
-                                        self.selected_track = Some(track_idx);
-                                        self.selected_layout = 0;
-                                    }
-                                }
-                            });
-                            ui.add_space(gap - ui.spacing().item_spacing.y);
-                        }
-                    },
+                let area = self.focus_scroll_area(
+                    card_h + gap + ui.spacing().item_spacing.y,
+                    self.focused_pos / cols,
                 );
+                let out = area.show_rows(ui, card_h + gap, total_rows, |ui, range| {
+                    for row in range {
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = gap;
+                            for col in 0..cols {
+                                let pos = row * cols + col;
+                                let Some(&track_idx) = self.filtered_tracks.get(pos) else {
+                                    break;
+                                };
+                                visible += 1;
+                                let track = &snap.tracks[track_idx];
+                                let subtitle =
+                                    join_meta(&[&track.country, &track.city, &track.length]);
+                                let tex = track.preview.as_deref().and_then(&mut *get_thumb);
+                                let resp = draw_real_card(
+                                    ui,
+                                    p,
+                                    motion,
+                                    Id::new(("track_card", track_idx)),
+                                    &track.name,
+                                    &subtitle,
+                                    tex.as_ref(),
+                                    self.selected_track == Some(track_idx),
+                                    false,
+                                    self.focused_pos == pos,
+                                    Vec2::new(card_w, card_h),
+                                    img_h,
+                                );
+                                if resp.clicked() {
+                                    self.focused_pos = pos;
+                                    self.selected_track = Some(track_idx);
+                                    self.selected_layout = 0;
+                                }
+                            }
+                        });
+                        ui.add_space(gap - ui.spacing().item_spacing.y);
+                    }
+                });
+                self.record_scroll(&out);
             }
             ViewMode::List => {
                 self.last_cols = 1;
                 let row_h = 60.0;
-                ScrollArea::vertical().auto_shrink([false; 2]).show_rows(
-                    ui,
-                    row_h,
-                    self.filtered_tracks.len(),
-                    |ui, range| {
-                        for pos in range {
-                            let track_idx = self.filtered_tracks[pos];
-                            visible += 1;
-                            let track = &snap.tracks[track_idx];
-                            let subtitle = join_meta(&[&track.country, &track.city, &track.length]);
-                            let tex = track.preview.as_deref().and_then(&mut *get_thumb);
-                            let right = if track.layouts.len() > 1 {
-                                format!("{} layouts", track.layouts.len())
-                            } else {
-                                String::new()
-                            };
-                            if draw_real_row(
-                                ui,
-                                p,
-                                motion,
-                                Id::new(("track_row", track_idx)),
-                                &track.name,
-                                &subtitle,
-                                &right,
-                                tex.as_ref(),
-                                self.selected_track == Some(track_idx),
-                                self.focused_pos == pos,
-                                row_h - 6.0,
-                            )
-                            .clicked()
-                            {
-                                self.focused_pos = pos;
-                                self.selected_track = Some(track_idx);
-                                self.selected_layout = 0;
-                            }
+                let area =
+                    self.focus_scroll_area(row_h + ui.spacing().item_spacing.y, self.focused_pos);
+                let out = area.show_rows(ui, row_h, self.filtered_tracks.len(), |ui, range| {
+                    for pos in range {
+                        let track_idx = self.filtered_tracks[pos];
+                        visible += 1;
+                        let track = &snap.tracks[track_idx];
+                        let subtitle = join_meta(&[&track.country, &track.city, &track.length]);
+                        let tex = track.preview.as_deref().and_then(&mut *get_thumb);
+                        let right = if track.layouts.len() > 1 {
+                            format!("{} layouts", track.layouts.len())
+                        } else {
+                            String::new()
+                        };
+                        if draw_real_row(
+                            ui,
+                            p,
+                            motion,
+                            Id::new(("track_row", track_idx)),
+                            &track.name,
+                            &subtitle,
+                            &right,
+                            tex.as_ref(),
+                            self.selected_track == Some(track_idx),
+                            self.focused_pos == pos,
+                            row_h - 6.0,
+                        )
+                        .clicked()
+                        {
+                            self.focused_pos = pos;
+                            self.selected_track = Some(track_idx);
+                            self.selected_layout = 0;
                         }
-                    },
-                );
+                    }
+                });
+                self.record_scroll(&out);
             }
         }
         self.last_visible_items = visible;
@@ -1980,7 +2164,13 @@ impl ScrutineerUi {
             });
             if let Some(err) = snap.path_error {
                 ui.add_space(Spacing::XS);
-                callout(ui, p, StatusKind::Error, "Invalid folder", err);
+                callout(
+                    ui,
+                    p,
+                    StatusKind::Error,
+                    tr(self.locale, "err-invalid-folder-title"),
+                    tr(self.locale, err),
+                );
             }
 
             ui.add_space(Spacing::LG);
@@ -2084,6 +2274,18 @@ impl ScrutineerUi {
                     ui.add_space(Spacing::SM);
 
                     let q = self.cmd_query.trim().to_ascii_lowercase();
+                    // Fuzzy-rank cars and tracks once per query change, not every frame.
+                    if self.cmd_cache_query.as_deref() != Some(q.as_str()) {
+                        self.cmd_car_hits = self
+                            .search
+                            .rank(&q, snap.cars.iter().map(|c| c.search_text.as_str()));
+                        self.cmd_car_hits.truncate(10);
+                        self.cmd_track_hits = self
+                            .search
+                            .rank(&q, snap.tracks.iter().map(|t| t.search_text.as_str()));
+                        self.cmd_track_hits.truncate(6);
+                        self.cmd_cache_query = Some(q.clone());
+                    }
                     ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
                         // Quick actions
                         if (q.is_empty() || "rescan library".contains(&q))
@@ -2118,15 +2320,10 @@ impl ScrutineerUi {
                             apply_theme(ctx, self.theme_mode);
                             self.show_cmd_palette = false;
                         }
-                        for (i, car) in snap
-                            .cars
-                            .iter()
-                            .enumerate()
-                            .filter(|(_, c)| {
-                                q.is_empty() || c.search_text.to_ascii_lowercase().contains(&q)
-                            })
-                            .take(10)
-                        {
+                        for &i in &self.cmd_car_hits {
+                            let Some(car) = snap.cars.get(i) else {
+                                continue;
+                            };
                             let label = format!("Car · {} ({})", car.name, car.brand);
                             if button(ui, p, ButtonVariant::Subtle, &label, true, false).clicked() {
                                 self.section = Section::Library;
@@ -2136,15 +2333,10 @@ impl ScrutineerUi {
                                 self.show_cmd_palette = false;
                             }
                         }
-                        for (i, track) in snap
-                            .tracks
-                            .iter()
-                            .enumerate()
-                            .filter(|(_, t)| {
-                                q.is_empty() || t.search_text.to_ascii_lowercase().contains(&q)
-                            })
-                            .take(6)
-                        {
+                        for &i in &self.cmd_track_hits {
+                            let Some(track) = snap.tracks.get(i) else {
+                                continue;
+                            };
                             let label = format!("Track · {}", track.name);
                             if button(ui, p, ButtonVariant::Subtle, &label, true, false).clicked() {
                                 self.section = Section::Library;
@@ -2412,13 +2604,14 @@ fn combo_opt(
     *selected != before
 }
 
+/// Distinct non-empty values, merged case-insensitively (first spelling wins), sorted.
 fn unique_sorted<'a>(iter: impl Iterator<Item = &'a str>) -> Vec<String> {
-    iter.map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_string)
-        .collect::<BTreeSet<_>>()
-        .into_iter()
-        .collect()
+    let mut seen: BTreeMap<String, String> = BTreeMap::new();
+    for s in iter.map(str::trim).filter(|s| !s.is_empty()) {
+        seen.entry(s.to_lowercase())
+            .or_insert_with(|| s.to_string());
+    }
+    seen.into_values().collect()
 }
 
 fn join_meta(parts: &[&str]) -> String {
@@ -2455,4 +2648,172 @@ fn clamp_to_lines(text: &str, galley: &egui::Galley, max_lines: usize) -> String
         .trim_end()
         .to_string();
     format!("{trimmed}…")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use scrutineer_content::CarSpecs;
+
+    fn car(id: &str, brand: &str) -> Car {
+        Car {
+            id: id.into(),
+            dir: PathBuf::new(),
+            name: format!("{brand} {id}"),
+            brand: brand.into(),
+            class: "race".into(),
+            country: String::new(),
+            author: String::new(),
+            year: None,
+            year_num: None,
+            tags: Vec::new(),
+            description: String::new(),
+            specs: CarSpecs::default(),
+            power_curve: Vec::new(),
+            torque_curve: Vec::new(),
+            skins: Vec::new(),
+            preview: None,
+            badge: None,
+            search_text: format!("{brand} {id}"),
+        }
+    }
+
+    fn track(id: &str) -> Track {
+        Track {
+            id: id.into(),
+            dir: PathBuf::new(),
+            name: id.into(),
+            country: "Italy".into(),
+            city: String::new(),
+            length: String::new(),
+            length_m: None,
+            pitboxes: String::new(),
+            pitboxes_num: None,
+            tags: Vec::new(),
+            description: String::new(),
+            layouts: Vec::new(),
+            preview: None,
+            outline: None,
+            search_text: id.into(),
+        }
+    }
+
+    struct Host {
+        ctx: egui::Context,
+        cars: Vec<Car>,
+        tracks: Vec<Track>,
+        favs: HashSet<String>,
+        aliases: HashMap<String, String>,
+        data_generation: u64,
+        state_generation: u64,
+    }
+
+    impl Host {
+        fn new(cars: Vec<Car>, tracks: Vec<Track>) -> Self {
+            let ctx = egui::Context::default();
+            crate::fonts::install_fonts(&ctx);
+            Self {
+                ctx,
+                cars,
+                tracks,
+                favs: HashSet::new(),
+                aliases: HashMap::new(),
+                data_generation: 1,
+                state_generation: 1,
+            }
+        }
+
+        fn frame(&self, ui: &mut ScrutineerUi) -> Vec<UiAction> {
+            let snap = UiSnapshot {
+                data_generation: self.data_generation,
+                state_generation: self.state_generation,
+                first_run_complete: true,
+                detected_ac_dir: Some(Path::new("C:/ac")),
+                detected_docs_dir: None,
+                path_error: None,
+                scanning: false,
+                last_elapsed: None,
+                platform_label: "test",
+                cars: &self.cars,
+                tracks: &self.tracks,
+                warnings: &[],
+                favorite_cars: &self.favs,
+                favorite_tracks: &self.favs,
+                thumb_cache_mb: 0.0,
+                active_jobs: 0,
+                detail_panel_width: None,
+                brand_aliases: &self.aliases,
+                smart_lists: &[],
+            };
+            let mut actions = Vec::new();
+            let _ = self.ctx.run(egui::RawInput::default(), |ctx| {
+                actions = ui.update(ctx, &snap, |_| None);
+            });
+            actions
+        }
+    }
+
+    #[test]
+    fn selection_follows_car_id_across_rescan_with_same_count() {
+        let mut host = Host::new(vec![car("a", "Abarth"), car("b", "BMW")], vec![]);
+        let mut ui = ScrutineerUi::new();
+        host.frame(&mut ui);
+        ui.selected_car = Some(1);
+        host.frame(&mut ui);
+
+        // Rescan: same number of cars, different order.
+        host.cars = vec![car("b", "BMW"), car("a", "Abarth")];
+        host.data_generation += 1;
+        host.frame(&mut ui);
+        assert_eq!(ui.selected_car, Some(0));
+        assert_eq!(host.cars[ui.selected_car.unwrap()].id, "b");
+    }
+
+    #[test]
+    fn unfavouriting_refreshes_favourites_filter() {
+        let mut host = Host::new(vec![car("a", "Abarth"), car("b", "BMW")], vec![]);
+        host.favs.insert("a".into());
+        let mut ui = ScrutineerUi::new();
+        ui.favorites_only = true;
+        host.frame(&mut ui);
+        assert_eq!(ui.filtered_cars, vec![0]);
+
+        host.favs.clear();
+        host.state_generation += 1;
+        host.frame(&mut ui);
+        assert!(ui.filtered_cars.is_empty());
+    }
+
+    #[test]
+    fn car_only_tokens_do_not_empty_track_results() {
+        let host = Host::new(
+            vec![car("a", "Ferrari")],
+            vec![track("monza"), track("imola")],
+        );
+        let mut ui = ScrutineerUi::new();
+        ui.set_query_string("brand:Ferrari power>500".into());
+        host.frame(&mut ui);
+        assert_eq!(ui.filtered_tracks.len(), 2);
+    }
+
+    #[test]
+    fn preferences_roundtrip_and_clamp_scale() {
+        let ctx = egui::Context::default();
+        let mut ui = ScrutineerUi::new();
+        assert_eq!(ui.preferences(), Preferences::default());
+        let prefs = Preferences {
+            theme_mode: ThemeMode::Light,
+            ui_scale: 9.0,
+            reduce_motion: true,
+            locale: Locale::Hu,
+        };
+        ui.apply_preferences(&ctx, prefs);
+        assert_eq!(
+            ui.preferences(),
+            Preferences {
+                ui_scale: 3.0,
+                ..prefs
+            }
+        );
+    }
 }

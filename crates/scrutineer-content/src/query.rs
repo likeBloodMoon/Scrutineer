@@ -5,7 +5,75 @@ use nucleo_matcher::pattern::{CaseMatching, Normalization, Pattern};
 use nucleo_matcher::{Config, Matcher, Utf32Str};
 
 use crate::model::Car;
-use crate::search::CarSort;
+use crate::search::{CarSort, cmp_opt_f32_asc, cmp_opt_f32_desc};
+
+/// Kunos base-game cars whose folder IDs predate the `ks_` prefix convention.
+const OFFICIAL_CARS_WITHOUT_KS_PREFIX: &[&str] = &[
+    "abarth500",
+    "abarth500_s1",
+    "alfa_romeo_giulietta_qv",
+    "alfa_romeo_giulietta_qv_le",
+    "bmw_1m",
+    "bmw_1m_s3",
+    "bmw_m3_e30",
+    "bmw_m3_e30_drift",
+    "bmw_m3_e30_dtm",
+    "bmw_m3_e30_gra",
+    "bmw_m3_e30_s1",
+    "bmw_m3_e92",
+    "bmw_m3_e92_drift",
+    "bmw_m3_e92_s1",
+    "bmw_m3_gt2",
+    "bmw_z4",
+    "bmw_z4_drift",
+    "bmw_z4_gt3",
+    "bmw_z4_s1",
+    "ferrari_312t",
+    "ferrari_458",
+    "ferrari_458_gt2",
+    "ferrari_458_s3",
+    "ferrari_599xxevo",
+    "ferrari_f40",
+    "ferrari_f40_s3",
+    "ferrari_laferrari",
+    "ktm_xbow_r",
+    "lotus_2_eleven",
+    "lotus_2_eleven_gt4",
+    "lotus_49",
+    "lotus_98t",
+    "lotus_elise_sc",
+    "lotus_elise_sc_s1",
+    "lotus_elise_sc_s2",
+    "lotus_evora_gtc",
+    "lotus_evora_gte",
+    "lotus_evora_gte_carbon",
+    "lotus_evora_gx",
+    "lotus_evora_s",
+    "lotus_evora_s_s2",
+    "lotus_exige_240",
+    "lotus_exige_240_s3",
+    "lotus_exige_s",
+    "lotus_exige_s_roadster",
+    "lotus_exige_scura",
+    "lotus_exige_v6_cup",
+    "lotus_exos_125",
+    "lotus_exos_125_s1",
+    "mclaren_mp412c",
+    "mclaren_mp412c_gt3",
+    "mercedes_sls",
+    "mercedes_sls_gt3",
+    "p4-5_2011",
+    "pagani_huayra",
+    "pagani_zonda_r",
+    "ruf_yellowbird",
+    "shelby_cobra_427sc",
+    "tatuusfa1",
+];
+
+/// Whether a car folder ID belongs to official Kunos content (base game or DLC).
+pub fn is_official_car(id: &str) -> bool {
+    id.starts_with("ks_") || OFFICIAL_CARS_WITHOUT_KS_PREFIX.contains(&id)
+}
 
 /// Normalize a brand string for variant merging: lowercase, ignore spaces/hyphens/underscores.
 /// Example: `"Mercedes-Benz"`, `"Mercedes Benz"`, and `"mercedes_benz"` all map to `"mercedesbenz"`.
@@ -34,6 +102,22 @@ pub fn resolve_brand_name(
         return canon.clone();
     }
     trimmed.to_string()
+}
+
+/// Resolve every car's `(display name, normalized key)` brand once, so query evaluation
+/// does not re-normalize brand strings for every car on every keystroke.
+pub fn build_car_brands(
+    cars: &[Car],
+    auto_canonical: &HashMap<String, String>,
+    user_aliases: &HashMap<String, String>,
+) -> Vec<(String, String)> {
+    cars.iter()
+        .map(|car| {
+            let name = resolve_brand_name(&car.brand, auto_canonical, user_aliases);
+            let key = normalize_brand_key(&name);
+            (name, key)
+        })
+        .collect()
 }
 
 /// Build auto-canonical brand names across all cars (preferring the most frequent variant).
@@ -236,16 +320,18 @@ pub enum SourceKind {
 
 /// Evaluate unified query + extra flags (source, favourites) and return filtered indices
 /// AND cross-faceted live counts (each facet's counts respect all OTHER active filters).
-#[allow(clippy::too_many_arguments)]
+///
+/// `car_brands` must come from [`build_car_brands`] for the same `cars` slice.
+/// Class, country and tag facets are merged case-insensitively (first-seen spelling wins).
 pub fn evaluate_car_query(
     cars: &[Car],
+    car_brands: &[(String, String)],
     query: &ParsedQuery,
     source: SourceKind,
     favorites: Option<&HashSet<String>>,
     sort: CarSort,
-    auto_brands: &HashMap<String, String>,
-    user_aliases: &HashMap<String, String>,
 ) -> (Vec<usize>, FacetCounts) {
+    debug_assert_eq!(cars.len(), car_brands.len());
     let free = query.free_text();
     let pattern = (!free.is_empty())
         .then(|| Pattern::parse(&free, CaseMatching::Ignore, Normalization::Smart));
@@ -254,9 +340,10 @@ pub fn evaluate_car_query(
 
     // Pre-collect all distinct facet values & global numeric bounds.
     let mut all_brands: BTreeMap<String, (String, Option<PathBuf>, usize)> = BTreeMap::new();
-    let mut all_classes: BTreeMap<String, usize> = BTreeMap::new();
-    let mut all_countries: BTreeMap<String, usize> = BTreeMap::new();
-    let mut all_tags: BTreeMap<String, usize> = BTreeMap::new();
+    // Keyed by lowercase value -> (display spelling, count).
+    let mut all_classes: BTreeMap<String, (String, usize)> = BTreeMap::new();
+    let mut all_countries: BTreeMap<String, (String, usize)> = BTreeMap::new();
+    let mut all_tags: BTreeMap<String, (String, usize)> = BTreeMap::new();
 
     let mut min_bhp = f32::MAX;
     let mut max_bhp = 0.0_f32;
@@ -274,8 +361,10 @@ pub fn evaluate_car_query(
         .collect();
 
     for (idx, car) in cars.iter().enumerate() {
-        let brand_name = resolve_brand_name(&car.brand, auto_brands, user_aliases);
-        let brand_key = normalize_brand_key(&brand_name);
+        let (brand_name, brand_key) = &car_brands[idx];
+        let class_key = car.class.to_lowercase();
+        let country_key = car.country.to_lowercase();
+        let tag_keys: Vec<String> = car.tags.iter().map(|t| t.to_lowercase()).collect();
 
         if !brand_name.is_empty() {
             let entry = all_brands
@@ -286,13 +375,19 @@ pub fn evaluate_car_query(
             }
         }
         if !car.class.is_empty() {
-            all_classes.entry(car.class.clone()).or_insert(0);
+            all_classes
+                .entry(class_key.clone())
+                .or_insert_with(|| (car.class.clone(), 0));
         }
         if !car.country.is_empty() {
-            all_countries.entry(car.country.clone()).or_insert(0);
+            all_countries
+                .entry(country_key.clone())
+                .or_insert_with(|| (car.country.clone(), 0));
         }
-        for t in &car.tags {
-            all_tags.entry(t.clone()).or_insert(0);
+        for (t, key) in car.tags.iter().zip(&tag_keys) {
+            all_tags
+                .entry(key.clone())
+                .or_insert_with(|| (t.clone(), 0));
         }
         if let Some(bhp) = car.specs.bhp_num {
             min_bhp = min_bhp.min(bhp);
@@ -310,8 +405,8 @@ pub fn evaluate_car_query(
         // Base filters (source, favorites, ranges, free text)
         let match_source = match source {
             SourceKind::All => true,
-            SourceKind::Official => car.id.starts_with("ks_"),
-            SourceKind::Mod => !car.id.starts_with("ks_"),
+            SourceKind::Official => is_official_car(&car.id),
+            SourceKind::Mod => !is_official_car(&car.id),
         };
         if !match_source {
             continue;
@@ -336,7 +431,7 @@ pub fn evaluate_car_query(
             None => 0,
         };
 
-        let match_brand = brand_keys.is_empty() || brand_keys.iter().any(|k| k == &brand_key);
+        let match_brand = brand_keys.is_empty() || brand_keys.iter().any(|k| k == brand_key);
         let match_class = query.classes.is_empty()
             || query
                 .classes
@@ -358,7 +453,7 @@ pub fn evaluate_car_query(
             && match_country
             && match_tags
             && !brand_key.is_empty()
-            && let Some(entry) = all_brands.get_mut(&brand_key)
+            && let Some(entry) = all_brands.get_mut(brand_key)
         {
             entry.2 += 1;
         }
@@ -366,22 +461,27 @@ pub fn evaluate_car_query(
             && match_country
             && match_tags
             && !car.class.is_empty()
-            && let Some(c) = all_classes.get_mut(&car.class)
+            && let Some(c) = all_classes.get_mut(&class_key)
         {
-            *c += 1;
+            c.1 += 1;
         }
         if match_brand
             && match_class
             && match_tags
             && !car.country.is_empty()
-            && let Some(c) = all_countries.get_mut(&car.country)
+            && let Some(c) = all_countries.get_mut(&country_key)
         {
-            *c += 1;
+            c.1 += 1;
         }
         if match_brand && match_class && match_country {
-            for t in &car.tags {
-                if let Some(c) = all_tags.get_mut(t) {
-                    *c += 1;
+            let mut counted: Vec<&String> = Vec::with_capacity(tag_keys.len());
+            for key in &tag_keys {
+                if counted.contains(&key) {
+                    continue;
+                }
+                counted.push(key);
+                if let Some(c) = all_tags.get_mut(key) {
+                    c.1 += 1;
                 }
             }
         }
@@ -413,15 +513,15 @@ pub fn evaluate_car_query(
     });
 
     let classes: Vec<FacetOption> = all_classes
-        .into_iter()
+        .into_values()
         .map(|(name, count)| FacetOption { name, count })
         .collect();
     let countries: Vec<FacetOption> = all_countries
-        .into_iter()
+        .into_values()
         .map(|(name, count)| FacetOption { name, count })
         .collect();
     let mut tags: Vec<FacetOption> = all_tags
-        .into_iter()
+        .into_values()
         .map(|(name, count)| FacetOption { name, count })
         .collect();
     tags.sort_unstable_by(|a, b| b.count.cmp(&a.count).then_with(|| a.name.cmp(&b.name)));
@@ -556,24 +656,6 @@ fn sort_car_indices(scored: &mut [(usize, u32)], cars: &[Car], sort: CarSort) {
                 .cmp(&cars[a.0].skins.len())
                 .then_with(|| a.0.cmp(&b.0))
         }),
-    }
-}
-
-fn cmp_opt_f32_desc(a: Option<f32>, b: Option<f32>) -> std::cmp::Ordering {
-    match (a, b) {
-        (Some(x), Some(y)) => y.total_cmp(&x),
-        (Some(_), None) => std::cmp::Ordering::Less,
-        (None, Some(_)) => std::cmp::Ordering::Greater,
-        (None, None) => std::cmp::Ordering::Equal,
-    }
-}
-
-fn cmp_opt_f32_asc(a: Option<f32>, b: Option<f32>) -> std::cmp::Ordering {
-    match (a, b) {
-        (Some(x), Some(y)) => x.total_cmp(&y),
-        (Some(_), None) => std::cmp::Ordering::Less,
-        (None, Some(_)) => std::cmp::Ordering::Greater,
-        (None, None) => std::cmp::Ordering::Equal,
     }
 }
 
@@ -733,18 +815,11 @@ mod tests {
             sample_car("c3", "Dodge", "race", "USA", 640.0, 1320.0, 2023),
         ];
         let auto = build_auto_brand_map(&cars);
-        let aliases = HashMap::new();
+        let brands = build_car_brands(&cars, &auto, &HashMap::new());
         let q = ParsedQuery::parse("class:race");
 
-        let (matched, facets) = evaluate_car_query(
-            &cars,
-            &q,
-            SourceKind::All,
-            None,
-            CarSort::Name,
-            &auto,
-            &aliases,
-        );
+        let (matched, facets) =
+            evaluate_car_query(&cars, &brands, &q, SourceKind::All, None, CarSort::Name);
         assert_eq!(matched, vec![0, 2]);
         // Mercedes-Benz and Mercedes Benz merged into 1 brand with 1 race car!
         assert_eq!(facets.brands.len(), 2);
@@ -757,5 +832,38 @@ mod tests {
         // Class counts ignore class:race, so street still shows count 1!
         let street = facets.classes.iter().find(|c| c.name == "street").unwrap();
         assert_eq!(street.count, 1);
+    }
+
+    #[test]
+    fn facets_merge_case_variants() {
+        let cars = vec![
+            sample_car("c1", "BMW", "race", "Germany", 500.0, 1200.0, 2020),
+            sample_car("c2", "BMW", "Race", "germany", 500.0, 1200.0, 2020),
+        ];
+        let brands = build_car_brands(&cars, &build_auto_brand_map(&cars), &HashMap::new());
+        let (matched, facets) = evaluate_car_query(
+            &cars,
+            &brands,
+            &ParsedQuery::parse("class:RACE"),
+            SourceKind::All,
+            None,
+            CarSort::Name,
+        );
+        assert_eq!(matched, vec![0, 1]);
+        assert_eq!(facets.classes.len(), 1);
+        assert_eq!(facets.classes[0].count, 2);
+        assert_eq!(facets.countries.len(), 1);
+        assert_eq!(
+            facets.tags.iter().find(|t| t.name == "gt3").unwrap().count,
+            2
+        );
+    }
+
+    #[test]
+    fn official_source_includes_legacy_kunos_ids() {
+        assert!(is_official_car("ks_porsche_911_gt3_r_2016"));
+        assert!(is_official_car("abarth500"));
+        assert!(is_official_car("p4-5_2011"));
+        assert!(!is_official_car("rss_formula_hybrid_2023"));
     }
 }

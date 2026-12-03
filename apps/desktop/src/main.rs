@@ -4,14 +4,16 @@ mod state;
 mod thumbs;
 
 use std::path::PathBuf;
-use std::sync::mpsc::{self, Receiver};
+use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::thread;
 use std::time::Duration;
 
 use eframe::egui;
 use scrutineer_content::{Car, ScanReport, Track, scan_library, scan_library_cached};
 use scrutineer_paths::AcPaths;
-use scrutineer_ui::{ScrutineerUi, ThemeMode, UiAction, UiSnapshot, apply_theme, install_fonts};
+use scrutineer_ui::{
+    Locale, Preferences, ScrutineerUi, ThemeMode, UiAction, UiSnapshot, install_fonts,
+};
 
 use crate::state::{SavedSmartList, UserState, cache_db_path, open_in_file_manager};
 use crate::thumbs::ThumbCache;
@@ -29,7 +31,6 @@ fn main() -> eframe::Result {
         options,
         Box::new(|cc| {
             install_fonts(&cc.egui_ctx);
-            apply_theme(&cc.egui_ctx, ThemeMode::Dark);
             Ok(Box::new(DesktopApp::new(cc.egui_ctx.clone())))
         }),
     )
@@ -39,7 +40,8 @@ struct DesktopApp {
     user_state: UserState,
     paths: Option<AcPaths>,
     docs_dir: Option<PathBuf>,
-    path_error: Option<String>,
+    /// i18n message ID for the last rejected AC folder.
+    path_error: Option<&'static str>,
     scanning: bool,
     scan_rx: Option<Receiver<ScanReport>>,
     last_elapsed: Option<Duration>,
@@ -48,6 +50,11 @@ struct DesktopApp {
     warnings: Vec<String>,
     thumbs: ThumbCache,
     ui: ScrutineerUi,
+    /// Bumped when `cars`/`tracks` are replaced, so the UI re-resolves indices.
+    data_generation: u64,
+    /// Bumped when favourites or brand aliases change, so the UI refreshes filters.
+    state_generation: u64,
+    applied_zoom: Option<f32>,
 }
 
 impl DesktopApp {
@@ -73,7 +80,12 @@ impl DesktopApp {
             warnings: Vec::new(),
             thumbs: ThumbCache::new(ctx.clone()),
             ui: ScrutineerUi::new(),
+            data_generation: 0,
+            state_generation: 0,
+            applied_zoom: None,
         };
+        let prefs = app.saved_preferences();
+        app.ui.apply_preferences(&ctx, prefs);
 
         if app.user_state.first_run_complete {
             app.start_scan(&ctx);
@@ -102,17 +114,47 @@ impl DesktopApp {
         });
     }
 
+    fn saved_preferences(&self) -> Preferences {
+        let defaults = Preferences::default();
+        let s = &self.user_state;
+        Preferences {
+            theme_mode: s
+                .theme
+                .as_deref()
+                .and_then(ThemeMode::from_code)
+                .unwrap_or(defaults.theme_mode),
+            ui_scale: s.ui_scale.unwrap_or(defaults.ui_scale),
+            reduce_motion: s.reduce_motion,
+            locale: s
+                .locale
+                .as_deref()
+                .and_then(Locale::from_code)
+                .unwrap_or(defaults.locale),
+        }
+    }
+
     fn poll_scan(&mut self) {
         let Some(rx) = &self.scan_rx else {
             return;
         };
-        if let Ok(report) = rx.try_recv() {
-            self.scanning = false;
-            self.scan_rx = None;
-            self.last_elapsed = Some(report.elapsed);
-            self.cars = report.cars;
-            self.tracks = report.tracks;
-            self.warnings = report.warnings;
+        match rx.try_recv() {
+            Ok(report) => {
+                self.scanning = false;
+                self.scan_rx = None;
+                self.last_elapsed = Some(report.elapsed);
+                self.cars = report.cars;
+                self.tracks = report.tracks;
+                self.warnings = report.warnings;
+                self.data_generation += 1;
+            }
+            Err(TryRecvError::Disconnected) => {
+                // The scan thread died (panicked) without sending a report.
+                self.scanning = false;
+                self.scan_rx = None;
+                self.warnings
+                    .push("Library scan failed unexpectedly. Try Rescan.".to_string());
+            }
+            Err(TryRecvError::Empty) => {}
         }
     }
 
@@ -136,15 +178,20 @@ impl DesktopApp {
                             self.start_scan(ctx);
                         }
                     } else {
-                        self.path_error =
-                            Some("This folder doesn't contain a content/ directory.".into());
+                        self.path_error = Some("err-no-content-dir");
                     }
                 }
                 UiAction::Rescan => self.start_scan(ctx),
                 UiAction::OpenFolder(path) => open_in_file_manager(&path),
                 UiAction::CopyText(text) => ctx.copy_text(text),
-                UiAction::ToggleFavoriteCar(id) => self.user_state.toggle_car_favorite(&id),
-                UiAction::ToggleFavoriteTrack(id) => self.user_state.toggle_track_favorite(&id),
+                UiAction::ToggleFavoriteCar(id) => {
+                    self.user_state.toggle_car_favorite(&id);
+                    self.state_generation += 1;
+                }
+                UiAction::ToggleFavoriteTrack(id) => {
+                    self.user_state.toggle_track_favorite(&id);
+                    self.state_generation += 1;
+                }
                 UiAction::SetDetailPanelWidth(w) => {
                     self.user_state.detail_panel_width = Some(w);
                     self.user_state.save();
@@ -152,6 +199,7 @@ impl DesktopApp {
                 UiAction::SetBrandAlias { key, display_name } => {
                     self.user_state.brand_aliases.insert(key, display_name);
                     self.user_state.save();
+                    self.state_generation += 1;
                 }
                 UiAction::PinSmartList { name, query } => {
                     if !self.user_state.smart_lists.iter().any(|s| s.query == query) {
@@ -160,6 +208,13 @@ impl DesktopApp {
                             .push(SavedSmartList { name, query });
                         self.user_state.save();
                     }
+                }
+                UiAction::SetPreferences(prefs) => {
+                    self.user_state.theme = Some(prefs.theme_mode.code().to_string());
+                    self.user_state.ui_scale = Some(prefs.ui_scale);
+                    self.user_state.reduce_motion = prefs.reduce_motion;
+                    self.user_state.locale = Some(prefs.locale.code().to_string());
+                    self.user_state.save();
                 }
                 UiAction::RemoveSmartList(idx) => {
                     if idx < self.user_state.smart_lists.len() {
@@ -177,7 +232,11 @@ impl eframe::App for DesktopApp {
         self.poll_scan();
         self.thumbs.poll(ctx);
 
-        ctx.set_pixels_per_point(self.ui.ui_scale);
+        // Zoom multiplies the OS display scale instead of replacing it (HiDPI-safe).
+        if self.applied_zoom != Some(self.ui.ui_scale) {
+            ctx.set_zoom_factor(self.ui.ui_scale);
+            self.applied_zoom = Some(self.ui.ui_scale);
+        }
 
         let platform_label = if cfg!(windows) {
             "Windows"
@@ -193,10 +252,12 @@ impl eframe::App for DesktopApp {
             .collect();
 
         let snap = UiSnapshot {
+            data_generation: self.data_generation,
+            state_generation: self.state_generation,
             first_run_complete: self.user_state.first_run_complete,
             detected_ac_dir: self.paths.as_ref().map(|p| p.install_dir.as_path()),
             detected_docs_dir: self.docs_dir.as_deref(),
-            path_error: self.path_error.as_deref(),
+            path_error: self.path_error,
             scanning: self.scanning,
             last_elapsed: self.last_elapsed,
             platform_label,

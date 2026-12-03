@@ -286,6 +286,8 @@ impl eframe::App for ShotApp {
         }
 
         let snap = UiSnapshot {
+            data_generation: 1,
+            state_generation: 1,
             first_run_complete: true,
             detected_ac_dir: Some(Path::new("C:/Fixture/assettocorsa")),
             detected_docs_dir: Some(Path::new("C:/Fixture/Documents")),

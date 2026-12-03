@@ -25,8 +25,9 @@ cargo run --release --bin scrutineer-scan
 ## Workspace layout
 
 - `crates/scrutineer-paths` — Steam `libraryfolders.vdf` parsing and AC path detection
-- `crates/scrutineer-content` — Parallel library scanner, lenient JSON parser, fuzzy search, and `scrutineer-scan` CLI
-- `apps/desktop` — `eframe`/`egui` desktop UI
+- `crates/scrutineer-content` — Parallel library scanner, SQLite scan cache, lenient JSON parser, unified search query with facets, and `scrutineer-scan` CLI
+- `crates/scrutineer-ui` — Pure `egui` UI layer (library, filters, theme, i18n, gamepad navigation); performs no I/O
+- `apps/desktop` — `eframe` host: path detection, background scanning, thumbnail decoding, and persisted user state
 
 ## License
 

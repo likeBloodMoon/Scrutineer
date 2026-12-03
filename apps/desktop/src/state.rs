@@ -1,5 +1,6 @@
 use std::collections::{HashMap, HashSet};
 use std::fs;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -27,29 +28,59 @@ pub struct UserState {
     pub brand_aliases: HashMap<String, String>,
     #[serde(default)]
     pub smart_lists: Vec<SavedSmartList>,
+    /// `ThemeMode::code()`; `None` means the default.
+    #[serde(default)]
+    pub theme: Option<String>,
+    #[serde(default)]
+    pub ui_scale: Option<f32>,
+    #[serde(default)]
+    pub reduce_motion: bool,
+    /// `Locale::code()`; `None` means the default.
+    #[serde(default)]
+    pub locale: Option<String>,
 }
 
 impl UserState {
     pub fn load() -> Self {
-        let Some(path) = state_file_path() else {
-            return Self::default();
-        };
-        fs::read_to_string(path)
-            .ok()
-            .and_then(|raw| serde_json::from_str(&raw).ok())
+        state_file_path()
+            .map(|p| Self::load_from(&p))
             .unwrap_or_default()
     }
 
-    pub fn save(&self) {
-        let Some(path) = state_file_path() else {
-            return;
+    /// Load state; an unreadable/corrupt file is moved aside (never silently overwritten)
+    /// so favourites and smart lists can still be recovered by hand.
+    fn load_from(path: &Path) -> Self {
+        let Ok(raw) = fs::read_to_string(path) else {
+            return Self::default();
         };
+        match serde_json::from_str(&raw) {
+            Ok(state) => state,
+            Err(_) => {
+                let _ = fs::rename(path, path.with_extension("json.corrupt"));
+                Self::default()
+            }
+        }
+    }
+
+    pub fn save(&self) {
+        if let Some(path) = state_file_path() {
+            let _ = self.save_to(&path);
+        }
+    }
+
+    /// Write atomically: a crash mid-write leaves the previous file intact.
+    fn save_to(&self, path: &Path) -> std::io::Result<()> {
         if let Some(parent) = path.parent() {
-            let _ = fs::create_dir_all(parent);
+            fs::create_dir_all(parent)?;
         }
-        if let Ok(json) = serde_json::to_string_pretty(self) {
-            let _ = fs::write(path, json);
+        let json = serde_json::to_string_pretty(self).map_err(std::io::Error::other)?;
+        let tmp = path.with_extension("json.tmp");
+        {
+            let mut file = fs::File::create(&tmp)?;
+            file.write_all(json.as_bytes())?;
+            file.sync_all()?;
         }
+        fs::rename(&tmp, path)
     }
 
     pub fn toggle_car_favorite(&mut self, id: &str) {
@@ -103,5 +134,49 @@ pub fn open_in_file_manager(path: &Path) {
     #[cfg(all(unix, not(target_os = "macos")))]
     {
         let _ = Command::new("xdg-open").arg(path).spawn();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    fn temp_dir(tag: &str) -> PathBuf {
+        let unique = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("scrutineer_state_{tag}_{unique}"));
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn saves_atomically_and_roundtrips() {
+        let dir = temp_dir("roundtrip");
+        let path = dir.join("state.json");
+        let mut state = UserState::default();
+        state.favorite_cars.insert("ks_ferrari_488_gt3".into());
+        state.locale = Some("hu".into());
+        state.save_to(&path).unwrap();
+        assert!(!path.with_extension("json.tmp").exists());
+
+        let loaded = UserState::load_from(&path);
+        assert!(loaded.favorite_cars.contains("ks_ferrari_488_gt3"));
+        assert_eq!(loaded.locale.as_deref(), Some("hu"));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn corrupt_state_is_moved_aside_not_lost() {
+        let dir = temp_dir("corrupt");
+        let path = dir.join("state.json");
+        fs::write(&path, "{\"favorite_cars\": [\"abarth").unwrap();
+        let loaded = UserState::load_from(&path);
+        assert!(loaded.favorite_cars.is_empty());
+        assert!(!path.exists());
+        assert!(path.with_extension("json.corrupt").exists());
+        let _ = fs::remove_dir_all(&dir);
     }
 }

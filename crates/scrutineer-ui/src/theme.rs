@@ -7,6 +7,24 @@ pub enum ThemeMode {
     Light,
 }
 
+impl ThemeMode {
+    /// Stable code used when persisting the theme.
+    pub fn code(self) -> &'static str {
+        match self {
+            Self::Dark => "dark",
+            Self::Light => "light",
+        }
+    }
+
+    pub fn from_code(code: &str) -> Option<Self> {
+        match code {
+            "dark" => Some(Self::Dark),
+            "light" => Some(Self::Light),
+            _ => None,
+        }
+    }
+}
+
 /// 4 px base spacing grid.
 pub struct Spacing;
 impl Spacing {
