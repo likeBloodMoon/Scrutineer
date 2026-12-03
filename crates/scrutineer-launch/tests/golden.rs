@@ -157,7 +157,7 @@ fn check_rules(req: &DriveRequest, engine: Engine, ini_text: &str) {
         .unwrap();
     assert_eq!(unclamped, unclamped_sun_angle(req.time_of_day_min));
 
-    // CSP keys: only when CSP is in play, and always in [LIGHTING] (where CM puts them).
+    // Weather keys: only when CSP weather is in play, in [LIGHTING] (where CM puts them).
     let wx_type = get(&ini, "LIGHTING", "__CM_WEATHER_TYPE");
     let controller = get(&ini, "LIGHTING", "__CM_WEATHER_CONTROLLER");
     match engine {
@@ -170,13 +170,12 @@ fn check_rules(req: &DriveRequest, engine: Engine, ini_text: &str) {
     }
     if engine != Engine::Vanilla {
         assert_eq!(wx_type, req.weather_type.map(|t| t.to_string()).as_deref());
-        // Without a date, Weather FX starts at the wall-clock time instead of ours.
-        let date: i64 = get(&ini, "LIGHTING", "__CM_DATE").unwrap().parse().unwrap();
-        assert_eq!(date - SESSION_DAY, i64::from(req.time_of_day_min) * 60);
-        assert_eq!(get(&ini, "LIGHTING", "__CM_DATE_USE_TIME"), Some("1"));
-    } else {
-        assert_eq!(get(&ini, "LIGHTING", "__CM_DATE"), None);
     }
+    // Without a date, CSP's Weather FX starts at the wall-clock time instead of ours
+    // (verified in the real game); vanilla AC ignores the keys.
+    let date: i64 = get(&ini, "LIGHTING", "__CM_DATE").unwrap().parse().unwrap();
+    assert_eq!(date - SESSION_DAY, i64::from(req.time_of_day_min) * 60);
+    assert_eq!(get(&ini, "LIGHTING", "__CM_DATE_USE_TIME"), Some("1"));
     assert_eq!(get(&ini, "WEATHER", "NAME"), Some(req.weather.as_str()));
 
     // Road temperature follows the sun (CM's model): well above air by day; after dark

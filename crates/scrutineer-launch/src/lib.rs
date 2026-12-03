@@ -128,9 +128,9 @@ pub struct DriveRequest {
     /// Opponent skins, chosen by the caller from the car's installed skins.
     #[serde(default)]
     pub opponent_skins: Vec<String>,
-    /// Session date as Unix seconds at midnight; [`launch`] fills in today. With CSP
-    /// this becomes `__CM_DATE`: without it, Weather FX starts at the wall-clock time
-    /// and ignores the chosen time of day.
+    /// Session date as Unix seconds at midnight; [`launch`] fills in today. Written as
+    /// `__CM_DATE`: without it, CSP's Weather FX starts at the wall-clock time and
+    /// ignores the chosen time of day.
     #[serde(skip)]
     pub session_day: Option<i64>,
 }
@@ -286,12 +286,14 @@ pub fn race_ini(req: &DriveRequest) -> String {
     }
     if let Some(c) = req.weather_controller.as_deref().filter(|c| !c.is_empty()) {
         lighting.push(("__CM_WEATHER_CONTROLLER", c.to_string()));
-        if let Some(day) = req.session_day {
-            // Date plus the chosen time of day, and tell CSP to take the time from it.
-            let minutes = i64::from(req.time_of_day_min % (24 * 60));
-            lighting.push(("__CM_DATE", (day + minutes * 60).to_string()));
-            lighting.push(("__CM_DATE_USE_TIME", "1".into()));
-        }
+    }
+    // Date plus the chosen time of day, and tell CSP to take the time from it. Without
+    // these, Weather FX starts at the wall-clock time (seen in a real CSP log), whatever
+    // the weather controller. Vanilla AC ignores both keys.
+    if let Some(day) = req.session_day {
+        let minutes = i64::from(req.time_of_day_min % (24 * 60));
+        lighting.push(("__CM_DATE", (day + minutes * 60).to_string()));
+        lighting.push(("__CM_DATE_USE_TIME", "1".into()));
     }
     section("LIGHTING", &lighting);
     section("WEATHER", &[("NAME", req.weather.clone())]);
