@@ -1,4 +1,4 @@
-# Conditions card below the fold, then drag the sun to the evening.
+# Conditions card below the fold: sky tint at noon, golden hour and night.
 section drive
 size 1280 800
 scroll -600 700 500
@@ -6,5 +6,19 @@ wait 5
 shot conditions
 drag 735 232 1000 232
 shot evening
+click 1013 303
+wait 5
+shot night
 theme light
-shot evening_light
+shot night_light
+theme dark
+click 1078 303
+wait 5
+motion on
+move 1170 456
+wait 10
+snap rain_a
+wait 8
+snap rain_b
+wait 8
+snap rain_c

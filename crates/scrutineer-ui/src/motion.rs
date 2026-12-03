@@ -216,6 +216,43 @@ pub fn clock(ctx: &Context) -> f32 {
     now(ctx) as f32
 }
 
+/// Hover lift: raises `rect` by up to `height` points while `hovered` and paints a soft
+/// shadow under it. Returns the rect to paint the card in.
+pub fn lift(
+    ui: &egui::Ui,
+    id: Id,
+    hovered: bool,
+    rect: Rect,
+    height: f32,
+    rounding: egui::CornerRadius,
+) -> Rect {
+    let h = glide(
+        ui.ctx(),
+        id.with("lift"),
+        if hovered { 1.0 } else { 0.0 },
+        0.18,
+    );
+    let lifted = rect.translate(Vec2::new(0.0, -height * h));
+    if h > 0.01 {
+        let shadow = egui::epaint::Shadow {
+            offset: [0, (2.0 + 6.0 * h) as i8],
+            blur: (4.0 + 18.0 * h) as u8,
+            spread: 0,
+            color: Color32::from_black_alpha((90.0 * h) as u8),
+        };
+        ui.painter().add(shadow.as_shape(lifted, rounding));
+    }
+    lifted
+}
+
+/// Stagger order of a grid cell from its position in the visible area, so whatever
+/// is on screen reveals top-left first.
+pub fn grid_order(clip: Rect, cell: Rect) -> f32 {
+    let row = ((cell.top() - clip.top()).max(0.0) / cell.height().max(1.0)).floor();
+    let col = ((cell.left() - clip.left()).max(0.0) / cell.width().max(1.0)).floor();
+    (row * 2.0 + col).min(24.0)
+}
+
 /// Offset for something that slides in from `distance` below while appearing.
 pub fn rise(t: f32, distance: f32) -> Vec2 {
     Vec2::new(0.0, (1.0 - t) * distance)

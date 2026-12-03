@@ -93,13 +93,37 @@ pub(super) fn weather_tile(
 ) -> Response {
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(104.0, 80.0), Sense::click());
     let rounding = CornerRadius::same(Radius::LG);
-    let fill = if selected {
-        p.accent_subtle
-    } else if resp.hovered() {
-        p.bg_elevated
-    } else {
-        p.bg_canvas
-    };
+    let ctx = ui.ctx().clone();
+    let rect = lift(ui, resp.id, &resp, rect, 2.0, rounding);
+    let sel = motion::glide(
+        &ctx,
+        resp.id.with("sel"),
+        if selected { 1.0 } else { 0.0 },
+        0.2,
+    );
+    let hover = motion::glide(
+        &ctx,
+        resp.id.with("hov"),
+        if resp.hovered() { 1.0 } else { 0.0 },
+        0.15,
+    );
+    let fill = lerp_color(
+        lerp_color(p.bg_canvas, p.bg_elevated, hover),
+        p.accent_subtle,
+        sel,
+    );
+    // The icon comes alive while hovered, and for a moment after being picked.
+    let picked = motion::appear(
+        &ctx,
+        resp.id.with(("picked", selected)),
+        0.0,
+        if selected { 2.5 } else { 0.0 },
+    );
+    let anim_t =
+        (!motion::reduced(&ctx) && (resp.hovered() || (selected && picked < 1.0))).then(|| {
+            ctx.request_repaint();
+            motion::clock(&ctx)
+        });
     ui.painter().rect_filled(rect, rounding, fill);
     ui.painter().rect_stroke(
         rect,
@@ -111,12 +135,19 @@ pub(super) fn weather_tile(
         },
         StrokeKind::Inside,
     );
+    // A little bounce when picked.
+    let pop = if selected && picked < 1.0 {
+        1.0 + 0.18 * (1.0 - motion::ease_out_cubic((picked * 5.0).min(1.0)))
+    } else {
+        1.0
+    };
     paint_glyph(
-        ui.painter(),
+        &ui.painter().with_clip_rect(rect.shrink(2.0)),
         Pos2::new(rect.center().x, rect.top() + 28.0),
-        36.0,
+        36.0 * pop,
         glyph,
         p,
+        anim_t,
     );
     let font = if selected {
         FontId::new(TypeScale::CAPTION, semibold_family())
@@ -139,7 +170,25 @@ pub(super) fn weather_tile(
 }
 
 /// Small vector weather icons, painted so they work in both themes without image assets.
-pub(super) fn paint_glyph(painter: &Painter, c: Pos2, s: f32, glyph: Glyph, p: &Palette) {
+/// `t` animates the icon (seconds of a running clock); `None` paints it at rest.
+pub(super) fn paint_glyph(
+    painter: &Painter,
+    c: Pos2,
+    s: f32,
+    glyph: Glyph,
+    p: &Palette,
+    t: Option<f32>,
+) {
+    let time = t.unwrap_or(0.0);
+    let moving = t.is_some();
+    // Gentle horizontal drift for clouds and fog.
+    let drift = |speed: f32, amp: f32| {
+        if moving {
+            Vec2::new((time * speed).sin() * amp, 0.0)
+        } else {
+            Vec2::ZERO
+        }
+    };
     let sun_c = Color32::from_rgb(0xFF, 0xC1, 0x3B);
     let rain_c = Color32::from_rgb(0x4A, 0x9B, 0xFF);
     let cloud_c = p.text_secondary;
@@ -149,15 +198,22 @@ pub(super) fn paint_glyph(painter: &Painter, c: Pos2, s: f32, glyph: Glyph, p: &
 
     let sun = |center: Pos2, r: f32, color: Color32| {
         painter.circle_filled(center, r, color);
+        let spin = time * 0.8;
         for i in 0..8 {
-            let d = Vec2::angled(i as f32 * std::f32::consts::TAU / 8.0);
+            let d = Vec2::angled(i as f32 * std::f32::consts::TAU / 8.0 + spin);
+            let pulse = if moving {
+                1.5 * (time * 4.0 + i as f32).sin()
+            } else {
+                0.0
+            };
             painter.line_segment(
-                [center + d * (r + 3.0), center + d * (r + 7.0)],
+                [center + d * (r + 3.0), center + d * (r + 7.0 + pulse)],
                 Stroke::new(2.0, color),
             );
         }
     };
     let cloud = |center: Pos2, w: f32, color: Color32| {
+        let center = center + drift(1.3, 0.05 * w);
         painter.circle_filled(center + Vec2::new(-0.24 * w, 0.06 * w), 0.2 * w, color);
         painter.circle_filled(center + Vec2::new(0.0, -0.08 * w), 0.28 * w, color);
         painter.circle_filled(center + Vec2::new(0.25 * w, 0.06 * w), 0.2 * w, color);
@@ -174,10 +230,21 @@ pub(super) fn paint_glyph(painter: &Painter, c: Pos2, s: f32, glyph: Glyph, p: &
         let top = c.y + 0.32 * s;
         for i in 0..n {
             let x = c.x - 0.25 * s + i as f32 * (0.5 * s / (n.max(2) - 1) as f32);
-            painter.line_segment(
-                [Pos2::new(x + 2.0, top), Pos2::new(x - 2.0, top + len)],
-                Stroke::new(2.0, color),
-            );
+            if moving {
+                // Falling streaks that fade as they land.
+                let f = (time * 2.2 + i as f32 * 0.37).fract();
+                let y = top - 4.0 + f * 12.0;
+                let dx = -f * 3.0;
+                painter.line_segment(
+                    [Pos2::new(x + 2.0 + dx, y), Pos2::new(x - 2.0 + dx, y + len)],
+                    Stroke::new(2.0, color.gamma_multiply(1.0 - f * f)),
+                );
+            } else {
+                painter.line_segment(
+                    [Pos2::new(x + 2.0, top), Pos2::new(x - 2.0, top + len)],
+                    Stroke::new(2.0, color),
+                );
+            }
         }
     };
     let flakes = |n: usize, color: Color32| {
@@ -185,13 +252,26 @@ pub(super) fn paint_glyph(painter: &Painter, c: Pos2, s: f32, glyph: Glyph, p: &
         for i in 0..n {
             let x = c.x - 0.22 * s + i as f32 * (0.44 * s / (n.max(2) - 1) as f32);
             let dy = if i % 2 == 0 { 0.0 } else { 4.0 };
-            painter.circle_filled(Pos2::new(x, y + dy), 2.2, color);
+            if moving {
+                let f = (time * 0.7 + i as f32 * 0.29).fract();
+                let sway = (time * 2.5 + i as f32).sin() * 2.0;
+                painter.circle_filled(
+                    Pos2::new(x + sway, y - 6.0 + f * 14.0),
+                    2.2,
+                    color.gamma_multiply(1.0 - f * f),
+                );
+            } else {
+                painter.circle_filled(Pos2::new(x, y + dy), 2.2, color);
+            }
         }
     };
     let lines = |n: usize, color: Color32, y0: f32| {
         for i in 0..n {
             let y = c.y + y0 + i as f32 * 6.0;
+            let shift =
+                drift(1.1 + i as f32 * 0.4, 0.06 * s).x * if i % 2 == 0 { 1.0 } else { -1.0 };
             let inset = if i % 2 == 0 { 0.0 } else { 0.08 * s };
+            let c = c + Vec2::new(shift, 0.0);
             painter.line_segment(
                 [
                     Pos2::new(c.x - 0.38 * s + inset, y),
@@ -202,6 +282,18 @@ pub(super) fn paint_glyph(painter: &Painter, c: Pos2, s: f32, glyph: Glyph, p: &
         }
     };
     let bolt = |at: Pos2| {
+        // Lightning flickers: two quick flashes every couple of seconds.
+        let bolt_c = if moving {
+            let f = (time / 1.8).fract();
+            let lit = f < 0.06 || (0.12..0.17).contains(&f);
+            if lit {
+                Color32::WHITE
+            } else {
+                bolt_c.gamma_multiply(0.55)
+            }
+        } else {
+            bolt_c
+        };
         painter.add(Shape::line(
             vec![
                 at + Vec2::new(2.0, 0.0),

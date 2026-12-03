@@ -4,7 +4,15 @@ use super::*;
 
 impl ScrutineerUi {
     pub(super) fn conditions_card(&mut self, ui: &mut Ui, p: &Palette, snap: &UiSnapshot<'_>) {
-        card(ui, p, txt("drive-conditions"), |ui| {
+        // The card takes on the colour of the sky at the chosen time.
+        let minute = motion::glide(
+            ui.ctx(),
+            Id::new("drive_sky"),
+            self.drive_form.time_of_day_min as f32,
+            0.6,
+        );
+        let sky = sky_color(minute);
+        card_with_glow(ui, p, txt("drive-conditions"), sky, |ui| {
             self.time_control(ui, p, snap.features);
             ui.add_space(Spacing::XL);
             self.weather_control(ui, p, snap);

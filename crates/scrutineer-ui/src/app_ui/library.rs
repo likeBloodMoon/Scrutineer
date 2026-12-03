@@ -575,6 +575,24 @@ pub(super) fn draw_real_card(
     img_h: f32,
 ) -> egui::Response {
     let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
+    // Cards rise in on screen top-left first, and lift on hover.
+    let t = crate::motion::appear(
+        ui.ctx(),
+        id.with("reveal"),
+        crate::motion::STAGGER * crate::motion::grid_order(ui.clip_rect(), rect),
+        crate::motion::APPEAR,
+    );
+    let mut card_ui = ui.new_child(egui::UiBuilder::new().max_rect(rect));
+    card_ui.multiply_opacity(t);
+    let ui = &mut card_ui;
+    let rect = crate::motion::lift(
+        ui,
+        id,
+        resp.hovered(),
+        rect.translate(crate::motion::rise(t, 14.0)),
+        3.0,
+        CornerRadius::same(Radius::LG),
+    );
     let bg = if selected || multi_selected {
         p.accent_subtle
     } else if resp.hovered() {

@@ -264,6 +264,68 @@ fn card<R>(ui: &mut Ui, p: &Palette, title: &str, add: impl FnOnce(&mut Ui) -> R
         .inner
 }
 
+/// [`card`] lit from the top by `glow`: a tinted fill plus a gradient that fades out
+/// down the card, following its rounded corners.
+fn card_with_glow<R>(
+    ui: &mut Ui,
+    p: &Palette,
+    title: &str,
+    glow: Color32,
+    add: impl FnOnce(&mut Ui) -> R,
+) -> R {
+    let dark = p.bg_surface.r() < 128;
+    let mut glow_idx = None;
+    let out = egui::Frame::NONE
+        .fill(lerp_color(
+            p.bg_surface,
+            glow,
+            if dark { 0.07 } else { 0.05 },
+        ))
+        .stroke(Stroke::new(1.0, lerp_color(p.border_subtle, glow, 0.35)))
+        .corner_radius(CornerRadius::same(Radius::LG))
+        .inner_margin(Margin::same(Spacing::LG as i8))
+        .show(ui, |ui| {
+            glow_idx = Some(ui.painter().add(Shape::Noop));
+            ui.set_width(ui.available_width());
+            ui.label(
+                RichText::new(title)
+                    .font(FontId::new(TypeScale::TITLE, semibold_family()))
+                    .color(p.text_primary),
+            );
+            ui.add_space(Spacing::MD);
+            add(ui)
+        });
+    if let Some(idx) = glow_idx {
+        let rect = out.response.rect.shrink(1.0);
+        let r = f32::from(Radius::LG) - 1.0;
+        let height = (rect.height() * 0.6).min(320.0);
+        let top = glow.gamma_multiply(if dark { 0.30 } else { 0.22 });
+        let mut rows: Vec<(f32, f32)> = (0..=8)
+            .map(|i| {
+                let dy = r * i as f32 / 8.0;
+                let inset = r - (r * r - (r - dy) * (r - dy)).max(0.0).sqrt();
+                (dy, inset)
+            })
+            .collect();
+        rows.push((height * 0.45, 0.0));
+        rows.push((height, 0.0));
+        let mut mesh = egui::Mesh::default();
+        for (i, &(dy, inset)) in rows.iter().enumerate() {
+            let f = (dy / height).clamp(0.0, 1.0);
+            let c = top.gamma_multiply((1.0 - f).powi(2));
+            mesh.colored_vertex(Pos2::new(rect.left() + inset, rect.top() + dy), c);
+            mesh.colored_vertex(Pos2::new(rect.right() - inset, rect.top() + dy), c);
+            if i > 0 {
+                let b = (i * 2) as u32;
+                mesh.add_triangle(b - 2, b - 1, b);
+                mesh.add_triangle(b - 1, b, b + 1);
+            }
+        }
+        ui.painter().set(idx, Shape::mesh(mesh));
+    }
+    out.inner
+}
+
 fn field_label(ui: &mut Ui, p: &Palette, text: &str) {
     ui.label(
         RichText::new(text)
@@ -340,26 +402,8 @@ fn paint_fitted(painter: &Painter, rect: Rect, tex: &TextureHandle, tint: Color3
     );
 }
 
-/// Hover lift: raises `rect` by up to `height` points while hovered and paints a soft
-/// shadow under it. Returns the rect to paint the card in.
 fn lift(ui: &Ui, id: Id, resp: &Response, rect: Rect, height: f32, rounding: CornerRadius) -> Rect {
-    let h = motion::glide(
-        ui.ctx(),
-        id.with("lift"),
-        if resp.hovered() { 1.0 } else { 0.0 },
-        0.18,
-    );
-    let lifted = rect.translate(Vec2::new(0.0, -height * h));
-    if h > 0.01 {
-        let shadow = egui::epaint::Shadow {
-            offset: [0, (2.0 + 6.0 * h) as i8],
-            blur: (4.0 + 18.0 * h) as u8,
-            spread: 0,
-            color: Color32::from_black_alpha((90.0 * h) as u8),
-        };
-        ui.painter().add(shadow.as_shape(lifted, rounding));
-    }
-    lifted
+    motion::lift(ui, id, resp.hovered(), rect, height, rounding)
 }
 
 /// Paint `tex` filling `rect`, crossfading from the previous picture when it changes

@@ -32,3 +32,17 @@ snap mode_end
 move 1150 720
 wait 20
 snap drive_hover
+# Library: page transition and the grid revealing.
+move 640 790
+click 50 139
+snap library_000ms
+wait 4
+snap library_066ms
+wait 6
+snap library_166ms
+wait 8
+snap library_300ms
+wait 30
+move 330 360
+wait 15
+snap library_hover

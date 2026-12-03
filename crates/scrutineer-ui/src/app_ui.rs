@@ -1012,7 +1012,8 @@ fn paint_image_or_placeholder(
 ) {
     ui.painter().rect_filled(rect, rounding, p.bg_elevated);
     if let Some(t) = tex {
-        let alpha = ui.ctx().animate_bool_with_time(id, true, motion.standard());
+        // Fade in when the picture arrives (and again if it scrolled away and back).
+        let alpha = crate::motion::appear(ui.ctx(), id.with(t.id()), 0.0, motion.standard());
         let tint = Color32::from_rgba_unmultiplied(255, 255, 255, (alpha * 255.0) as u8);
         egui::Image::new(t)
             .fit_to_exact_size(rect.size())
