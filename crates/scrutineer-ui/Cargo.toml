@@ -6,3 +6,8 @@ license.workspace = true
 
 [dependencies]
 egui.workspace = true
+gilrs.workspace = true
+nucleo-matcher.workspace = true
+
+[dev-dependencies]
+eframe.workspace = true
