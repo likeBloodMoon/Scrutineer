@@ -128,6 +128,11 @@ pub struct DriveRequest {
     /// Opponent skins, chosen by the caller from the car's installed skins.
     #[serde(default)]
     pub opponent_skins: Vec<String>,
+    /// Session date as Unix seconds at midnight; [`launch`] fills in today. With CSP
+    /// this becomes `__CM_DATE`: without it, Weather FX starts at the wall-clock time
+    /// and ignores the chosen time of day.
+    #[serde(skip)]
+    pub session_day: Option<i64>,
 }
 
 impl Default for DriveRequest {
@@ -151,6 +156,7 @@ impl Default for DriveRequest {
             driver_name: "Player".into(),
             nationality: String::new(),
             opponent_skins: Vec::new(),
+            session_day: None,
         }
     }
 }
@@ -280,6 +286,12 @@ pub fn race_ini(req: &DriveRequest) -> String {
     }
     if let Some(c) = req.weather_controller.as_deref().filter(|c| !c.is_empty()) {
         lighting.push(("__CM_WEATHER_CONTROLLER", c.to_string()));
+        if let Some(day) = req.session_day {
+            // Date plus the chosen time of day, and tell CSP to take the time from it.
+            let minutes = i64::from(req.time_of_day_min % (24 * 60));
+            lighting.push(("__CM_DATE", (day + minutes * 60).to_string()));
+            lighting.push(("__CM_DATE_USE_TIME", "1".into()));
+        }
     }
     section("LIGHTING", &lighting);
     section("WEATHER", &[("NAME", req.weather.clone())]);
@@ -452,6 +464,16 @@ pub struct DriveOutcome {
     pub laps_completed: u32,
 }
 
+/// Unix seconds at the start of `now`'s (UTC) day.
+pub fn today_unix_day(now: SystemTime) -> i64 {
+    const DAY: i64 = 24 * 60 * 60;
+    let secs = now
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
+    secs - secs.rem_euclid(DAY)
+}
+
 /// Write `race.ini` and start the game.
 pub fn launch(
     install_dir: &Path,
@@ -463,7 +485,11 @@ pub fn launch(
         .map(|n| install_dir.join(n))
         .find(|p| p.is_file())
         .ok_or_else(|| LaunchError::GameExeMissing(install_dir.to_path_buf()))?;
-    write_race_ini(docs_dir, req).map_err(LaunchError::WriteRaceIni)?;
+    let mut req = req.clone();
+    if req.session_day.is_none() {
+        req.session_day = Some(today_unix_day(SystemTime::now()));
+    }
+    write_race_ini(docs_dir, &req).map_err(LaunchError::WriteRaceIni)?;
     let started = SystemTime::now();
     let child = Command::new(exe)
         .current_dir(install_dir)
@@ -608,6 +634,13 @@ mod tests {
         let mut r = req();
         r.layout_id = None;
         assert_eq!(ini_value(&race_ini(&r), "RACE", "CONFIG_TRACK"), Some(""));
+    }
+
+    #[test]
+    fn today_is_floored_to_utc_midnight() {
+        use std::time::Duration;
+        let t = SystemTime::UNIX_EPOCH + Duration::from_secs(1_796_256_000 + 74_464);
+        assert_eq!(today_unix_day(t), 1_796_256_000);
     }
 
     #[test]

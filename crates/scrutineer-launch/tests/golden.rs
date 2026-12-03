@@ -34,6 +34,8 @@ enum Time {
 /// CSP `WeatherType` IDs used by the cases (CM's `WeatherType` enum).
 const LIGHT_RAIN: i32 = 6;
 const CLEAR: i32 = 15;
+/// 2026-07-26 00:00 UTC (Spa 24h weekend).
+const SESSION_DAY: i64 = 1_785_024_000;
 
 fn request(mode: SessionMode, engine: Engine, time: Time) -> DriveRequest {
     let night = matches!(time, Time::Night);
@@ -72,6 +74,7 @@ fn request(mode: SessionMode, engine: Engine, time: Time) -> DriveRequest {
         driver_name: "Test Driver".into(),
         nationality: "BEL".into(),
         opponent_skins: vec!["01_blue".into(), "02_red".into()],
+        session_day: Some(SESSION_DAY),
     }
 }
 
@@ -167,6 +170,12 @@ fn check_rules(req: &DriveRequest, engine: Engine, ini_text: &str) {
     }
     if engine != Engine::Vanilla {
         assert_eq!(wx_type, req.weather_type.map(|t| t.to_string()).as_deref());
+        // Without a date, Weather FX starts at the wall-clock time instead of ours.
+        let date: i64 = get(&ini, "LIGHTING", "__CM_DATE").unwrap().parse().unwrap();
+        assert_eq!(date - SESSION_DAY, i64::from(req.time_of_day_min) * 60);
+        assert_eq!(get(&ini, "LIGHTING", "__CM_DATE_USE_TIME"), Some("1"));
+    } else {
+        assert_eq!(get(&ini, "LIGHTING", "__CM_DATE"), None);
     }
     assert_eq!(get(&ini, "WEATHER", "NAME"), Some(req.weather.as_str()));
 
