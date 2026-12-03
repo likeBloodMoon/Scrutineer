@@ -38,6 +38,9 @@ pub struct UserState {
     /// `Locale::code()`; `None` means the default.
     #[serde(default)]
     pub locale: Option<String>,
+    /// Last Quick Drive session, for "Drive again".
+    #[serde(default)]
+    pub last_drive: Option<scrutineer_launch::DriveRequest>,
 }
 
 impl UserState {

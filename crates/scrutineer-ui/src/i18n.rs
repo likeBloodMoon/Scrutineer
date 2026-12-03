@@ -198,6 +198,193 @@ pub fn tr(locale: Locale, id: &'static str) -> &'static str {
         (Locale::SrLatn, "err-no-content-dir") => "Ova fascikla ne sadrži content/ direktorijum.",
         (_, "err-no-content-dir") => "This folder doesn't contain a content/ directory.",
 
+        (Locale::De, "drive-title") => "Schnelles Fahren",
+        (Locale::Hu, "drive-title") => "Gyors vezetés",
+        (Locale::SrLatn, "drive-title") => "Brza vožnja",
+        (_, "drive-title") => "Quick Drive",
+
+        (Locale::De, "drive-car") => "Auto",
+        (Locale::Hu, "drive-car") => "Autó",
+        (Locale::SrLatn, "drive-car") => "Automobil",
+        (_, "drive-car") => "Car",
+
+        (Locale::De, "drive-track") => "Strecke",
+        (Locale::Hu, "drive-track") => "Pálya",
+        (Locale::SrLatn, "drive-track") => "Staza",
+        (_, "drive-track") => "Track",
+
+        (Locale::De, "drive-change") => "Ändern",
+        (Locale::Hu, "drive-change") => "Módosítás",
+        (Locale::SrLatn, "drive-change") => "Promeni",
+        (_, "drive-change") => "Change",
+
+        (Locale::De, "drive-pick-car") => "Wähle ein Auto in der Bibliothek",
+        (Locale::Hu, "drive-pick-car") => "Válassz autót a Könyvtárban",
+        (Locale::SrLatn, "drive-pick-car") => "Izaberite automobil u Biblioteci",
+        (_, "drive-pick-car") => "Pick a car in the Library",
+
+        (Locale::De, "drive-pick-track") => "Wähle eine Strecke in der Bibliothek",
+        (Locale::Hu, "drive-pick-track") => "Válassz pályát a Könyvtárban",
+        (Locale::SrLatn, "drive-pick-track") => "Izaberite stazu u Biblioteci",
+        (_, "drive-pick-track") => "Pick a track in the Library",
+
+        (Locale::De, "drive-here") => "Hier fahren",
+        (Locale::Hu, "drive-here") => "Vezess itt",
+        (Locale::SrLatn, "drive-here") => "Vozi ovde",
+        (_, "drive-here") => "Drive here",
+
+        (Locale::De, "drive-session") => "Sitzung",
+        (Locale::Hu, "drive-session") => "Menet",
+        (Locale::SrLatn, "drive-session") => "Sesija",
+        (_, "drive-session") => "Session",
+
+        (Locale::De, "drive-mode-practice") => "Training",
+        (Locale::Hu, "drive-mode-practice") => "Gyakorlás",
+        (Locale::SrLatn, "drive-mode-practice") => "Trening",
+        (_, "drive-mode-practice") => "Practice",
+
+        (Locale::De, "drive-mode-hotlap") => "Hotlap",
+        (Locale::Hu, "drive-mode-hotlap") => "Hotlap",
+        (Locale::SrLatn, "drive-mode-hotlap") => "Brzi krug",
+        (_, "drive-mode-hotlap") => "Hotlap",
+
+        (Locale::De, "drive-mode-race") => "Rennen",
+        (Locale::Hu, "drive-mode-race") => "Verseny",
+        (Locale::SrLatn, "drive-mode-race") => "Trka",
+        (_, "drive-mode-race") => "Race",
+
+        (Locale::De, "drive-laps") => "Runden",
+        (Locale::Hu, "drive-laps") => "Körök",
+        (Locale::SrLatn, "drive-laps") => "Krugovi",
+        (_, "drive-laps") => "Laps",
+
+        (Locale::De, "drive-opponents") => "KI-Gegner",
+        (Locale::Hu, "drive-opponents") => "MI-ellenfelek",
+        (Locale::SrLatn, "drive-opponents") => "AI protivnici",
+        (_, "drive-opponents") => "AI opponents",
+
+        (Locale::De, "drive-ai-level") => "KI-Stärke",
+        (Locale::Hu, "drive-ai-level") => "MI erőssége",
+        (Locale::SrLatn, "drive-ai-level") => "Jačina AI",
+        (_, "drive-ai-level") => "AI strength",
+
+        (Locale::De, "drive-conditions") => "Bedingungen",
+        (Locale::Hu, "drive-conditions") => "Körülmények",
+        (Locale::SrLatn, "drive-conditions") => "Uslovi",
+        (_, "drive-conditions") => "Conditions",
+
+        (Locale::De, "drive-time") => "Tageszeit",
+        (Locale::Hu, "drive-time") => "Napszak",
+        (Locale::SrLatn, "drive-time") => "Doba dana",
+        (_, "drive-time") => "Time of day",
+
+        (Locale::De, "drive-weather") => "Wetter",
+        (Locale::Hu, "drive-weather") => "Időjárás",
+        (Locale::SrLatn, "drive-weather") => "Vreme",
+        (_, "drive-weather") => "Weather",
+
+        (Locale::De, "drive-temp") => "Temperatur",
+        (Locale::Hu, "drive-temp") => "Hőmérséklet",
+        (Locale::SrLatn, "drive-temp") => "Temperatura",
+        (_, "drive-temp") => "Temperature",
+
+        (Locale::De, "drive-start") => "Fahren",
+        (Locale::Hu, "drive-start") => "Vezetés",
+        (Locale::SrLatn, "drive-start") => "Vozi",
+        (_, "drive-start") => "Drive",
+
+        (Locale::De, "drive-again") => "Erneut fahren",
+        (Locale::Hu, "drive-again") => "Újra",
+        (Locale::SrLatn, "drive-again") => "Vozi ponovo",
+        (_, "drive-again") => "Drive again",
+
+        (Locale::De, "drive-running") => "Assetto Corsa läuft",
+        (Locale::Hu, "drive-running") => "Az Assetto Corsa fut",
+        (Locale::SrLatn, "drive-running") => "Assetto Corsa je pokrenut",
+        (_, "drive-running") => "Assetto Corsa is running",
+
+        (Locale::De, "drive-running-body") => {
+            "Dein Ergebnis erscheint hier, wenn du die Sitzung beendest."
+        }
+        (Locale::Hu, "drive-running-body") => {
+            "Az eredményed itt jelenik meg, amikor kilépsz a menetből."
+        }
+        (Locale::SrLatn, "drive-running-body") => {
+            "Rezultat će se pojaviti ovde kada izađete iz sesije."
+        }
+        (_, "drive-running-body") => "Your result will appear here when you exit the session.",
+
+        (Locale::De, "drive-finished") => "Sitzung beendet",
+        (Locale::Hu, "drive-finished") => "A menet véget ért",
+        (Locale::SrLatn, "drive-finished") => "Sesija je završena",
+        (_, "drive-finished") => "Session finished",
+
+        (Locale::De, "drive-best-lap") => "Beste Runde {lap} · {laps} Runden gefahren",
+        (Locale::Hu, "drive-best-lap") => "Legjobb kör {lap} · {laps} kör megtéve",
+        (Locale::SrLatn, "drive-best-lap") => "Najbolji krug {lap} · {laps} krugova odvoženo",
+        (_, "drive-best-lap") => "Best lap {lap} · {laps} laps driven",
+
+        (Locale::De, "drive-no-valid-lap") => "Keine gültige Runde · {laps} Runden gefahren",
+        (Locale::Hu, "drive-no-valid-lap") => "Nincs érvényes kör · {laps} kör megtéve",
+        (Locale::SrLatn, "drive-no-valid-lap") => "Nema važećeg kruga · {laps} krugova odvoženo",
+        (_, "drive-no-valid-lap") => "No valid lap · {laps} laps driven",
+
+        (Locale::De, "drive-crashed") => {
+            "Das Spiel wurde mit Code {code} beendet, bevor eine Runde abgeschlossen war."
+        }
+        (Locale::Hu, "drive-crashed") => {
+            "A játék {code} kóddal kilépett, mielőtt egy kör is elkészült volna."
+        }
+        (Locale::SrLatn, "drive-crashed") => {
+            "Igra se zatvorila sa kodom {code} pre završenog kruga."
+        }
+        (_, "drive-crashed") => "The game closed with exit code {code} before a lap was completed.",
+
+        (Locale::De, "drive-failed") => "Assetto Corsa konnte nicht gestartet werden",
+        (Locale::Hu, "drive-failed") => "Nem sikerült elindítani az Assetto Corsát",
+        (Locale::SrLatn, "drive-failed") => "Pokretanje Assetto Corse nije uspelo",
+        (_, "drive-failed") => "Couldn't start Assetto Corsa",
+
+        (Locale::De, "drive-err-steam") => {
+            "Steam läuft nicht. Starte Steam und drücke dann erneut auf Fahren."
+        }
+        (Locale::Hu, "drive-err-steam") => {
+            "A Steam nem fut. Indítsd el a Steamet, majd nyomd meg újra a Vezetés gombot."
+        }
+        (Locale::SrLatn, "drive-err-steam") => {
+            "Steam nije pokrenut. Pokrenite Steam, pa ponovo pritisnite Vozi."
+        }
+        (_, "drive-err-steam") => "Steam isn't running. Start Steam, then press Drive again.",
+
+        (Locale::De, "drive-err-no-docs") => {
+            "Der Assetto-Corsa-Dokumentenordner wurde nicht gefunden. Starte das Spiel einmal über Steam und versuche es erneut."
+        }
+        (Locale::Hu, "drive-err-no-docs") => {
+            "Az Assetto Corsa Dokumentumok mappája nem található. Indítsd el egyszer a játékot a Steamből, majd próbáld újra."
+        }
+        (Locale::SrLatn, "drive-err-no-docs") => {
+            "Fascikla Assetto Corsa u Dokumentima nije pronađena. Pokrenite igru jednom preko Steama, pa pokušajte ponovo."
+        }
+        (_, "drive-err-no-docs") => {
+            "Assetto Corsa's Documents folder wasn't found. Start the game once from Steam, then try again."
+        }
+
+        (Locale::De, "drive-err-launch") => "Das Spiel konnte nicht gestartet werden.",
+        (Locale::Hu, "drive-err-launch") => "A játékot nem sikerült elindítani.",
+        (Locale::SrLatn, "drive-err-launch") => "Igru nije bilo moguće pokrenuti.",
+        (_, "drive-err-launch") => "The game could not be started.",
+
+        (Locale::De, "drive-err-unsupported") => {
+            "Rennen aus Scrutineer zu starten geht vorerst nur unter Windows."
+        }
+        (Locale::Hu, "drive-err-unsupported") => {
+            "A versenyindítás Scrutineerből egyelőre csak Windowson működik."
+        }
+        (Locale::SrLatn, "drive-err-unsupported") => {
+            "Pokretanje trka iz Scrutineera za sada radi samo na Windowsu."
+        }
+        (_, "drive-err-unsupported") => "Starting races from Scrutineer is Windows-only for now.",
+
         _ => id,
     }
 }
@@ -234,6 +421,37 @@ mod tests {
     use super::*;
 
     const KEYS: &[&str] = &[
+        "drive-title",
+        "drive-car",
+        "drive-track",
+        "drive-change",
+        "drive-pick-car",
+        "drive-pick-track",
+        "drive-here",
+        "drive-session",
+        "drive-mode-practice",
+        "drive-mode-hotlap",
+        "drive-mode-race",
+        "drive-laps",
+        "drive-opponents",
+        "drive-ai-level",
+        "drive-conditions",
+        "drive-time",
+        "drive-weather",
+        "drive-temp",
+        "drive-start",
+        "drive-again",
+        "drive-running",
+        "drive-running-body",
+        "drive-finished",
+        "drive-best-lap",
+        "drive-no-valid-lap",
+        "drive-crashed",
+        "drive-failed",
+        "drive-err-steam",
+        "drive-err-no-docs",
+        "drive-err-launch",
+        "drive-err-unsupported",
         "btn-clear-filters",
         "btn-open-folder",
         "btn-rescan",

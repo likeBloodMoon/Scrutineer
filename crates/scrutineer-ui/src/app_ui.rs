@@ -23,6 +23,9 @@ use crate::fonts::semibold_family;
 use crate::gamepad::{GamepadInput, NavAction};
 use crate::i18n::{Locale, tr, trf};
 use crate::theme::{Motion, Palette, Radius, Spacing, ThemeMode, TypeScale, apply_theme};
+use scrutineer_launch::{DriveOutcome, DriveRequest};
+
+mod drive;
 
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
 pub enum Section {
@@ -116,6 +119,22 @@ pub enum UiAction {
     RemoveSmartList(usize),
     /// Appearance / language settings changed and should be persisted.
     SetPreferences(Preferences),
+    /// Write `race.ini` and start Assetto Corsa with this session.
+    StartDrive(DriveRequest),
+}
+
+/// State of the Quick Drive game process, owned by the host.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub enum DriveStatus {
+    #[default]
+    Idle,
+    Running,
+    Finished(DriveOutcome),
+    /// `key` is an i18n message ID; `detail` is untranslated technical detail (e.g. an OS error).
+    Failed {
+        key: &'static str,
+        detail: Option<String>,
+    },
 }
 
 /// User-facing appearance and language settings, persisted by `apps/desktop`.
@@ -162,6 +181,14 @@ pub struct UiSnapshot<'a> {
     pub detail_panel_width: Option<f32>,
     pub brand_aliases: &'a HashMap<String, String>,
     pub smart_lists: &'a [(String, String)],
+    pub drive_status: &'a DriveStatus,
+    /// Installed weather presets (`content/weather` folder names).
+    pub weathers: &'a [String],
+    /// The last session started, for "Drive again".
+    pub last_drive: Option<&'a DriveRequest>,
+    /// Driver name / nationality to use (from the player's existing `race.ini`).
+    pub driver_name: &'a str,
+    pub nationality: &'a str,
 }
 
 /// Pure UI state machine — performs zero disk or network I/O.
@@ -208,6 +235,9 @@ pub struct ScrutineerUi {
     cmd_cache_query: Option<String>,
     cmd_car_hits: Vec<usize>,
     cmd_track_hits: Vec<usize>,
+    /// Quick Drive form; seeded from the last session or the current selection.
+    pub drive_form: DriveRequest,
+    drive_form_seeded: bool,
 
     pub selected_car: Option<usize>,
     pub selected_skin: usize,
@@ -280,6 +310,8 @@ impl ScrutineerUi {
             cmd_cache_query: None,
             cmd_car_hits: Vec::new(),
             cmd_track_hits: Vec::new(),
+            drive_form: DriveRequest::default(),
+            drive_form_seeded: false,
             selected_car: None,
             selected_skin: 0,
             show_all_skins: false,
@@ -637,14 +669,7 @@ impl ScrutineerUi {
                 Section::Settings => self.show_settings(ui, ctx, &p, snap, &mut actions),
                 Section::Drive => {
                     self.last_visible_items = 0;
-                    let _ = empty_state(
-                        ui,
-                        &p,
-                        "Drive — Phase 2",
-                        "Quick Drive and 1-click Drive Again will be implemented in Phase 2 after the launch mechanism is verified.",
-                        Some("Browse Library"),
-                    )
-                    .then(|| self.section = Section::Library);
+                    self.show_drive(ui, &p, motion, snap, &mut get_thumb, &mut actions);
                 }
                 Section::Online => {
                     self.last_visible_items = 0;
@@ -1700,6 +1725,13 @@ impl ScrutineerUi {
             )
             .clicked()
             {
+                self.drive_form.car_id = car.id.clone();
+                self.drive_form.skin_id = car
+                    .skins
+                    .get(self.selected_skin)
+                    .map(|s| s.id.clone())
+                    .unwrap_or_default();
+                self.drive_form_seeded = true;
                 self.section = Section::Drive;
             }
             if button(
@@ -2038,6 +2070,21 @@ impl ScrutineerUi {
         ui.add_space(Spacing::MD);
         let is_fav = snap.favorite_tracks.contains(&track.id);
         ui.horizontal_wrapped(|ui| {
+            if button(
+                ui,
+                p,
+                ButtonVariant::Primary,
+                tr(self.locale, "drive-here"),
+                true,
+                false,
+            )
+            .clicked()
+            {
+                self.drive_form.track_id = track.id.clone();
+                self.drive_form.layout_id = active_layout.map(|l| l.id.clone());
+                self.drive_form_seeded = true;
+                self.section = Section::Drive;
+            }
             if button(
                 ui,
                 p,
@@ -2902,6 +2949,11 @@ mod tests {
                 detail_panel_width: None,
                 brand_aliases: &self.aliases,
                 smart_lists: &[],
+                drive_status: &DriveStatus::Idle,
+                weathers: &[],
+                last_drive: None,
+                driver_name: "Player",
+                nationality: "",
             };
             let mut actions = Vec::new();
             let _ = self.ctx.run(egui::RawInput::default(), |ctx| {

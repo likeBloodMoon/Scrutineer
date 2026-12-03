@@ -2756,6 +2756,7 @@ dependencies = [
  "eframe",
  "image",
  "scrutineer-content",
+ "scrutineer-launch",
  "scrutineer-paths",
  "scrutineer-ui",
  "serde",
@@ -2770,6 +2771,14 @@ dependencies = [
  "rayon",
  "rusqlite",
  "scrutineer-paths",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "scrutineer-launch"
+version = "0.1.0"
+dependencies = [
  "serde",
  "serde_json",
 ]
@@ -2791,6 +2800,7 @@ dependencies = [
  "image",
  "nucleo-matcher",
  "scrutineer-content",
+ "scrutineer-launch",
 ]
 
 [[package]]

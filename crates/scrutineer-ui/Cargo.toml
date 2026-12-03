@@ -8,6 +8,7 @@ license.workspace = true
 egui.workspace = true
 gilrs.workspace = true
 scrutineer-content = { path = "../scrutineer-content" }
+scrutineer-launch = { path = "../scrutineer-launch" }
 
 [dev-dependencies]
 nucleo-matcher.workspace = true

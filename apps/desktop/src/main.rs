@@ -10,9 +10,10 @@ use std::time::Duration;
 
 use eframe::egui;
 use scrutineer_content::{Car, ScanReport, Track, scan_library, scan_library_cached};
+use scrutineer_launch::{DriveOutcome, DriveRequest, LaunchError};
 use scrutineer_paths::AcPaths;
 use scrutineer_ui::{
-    Locale, Preferences, ScrutineerUi, ThemeMode, UiAction, UiSnapshot, install_fonts,
+    DriveStatus, Locale, Preferences, ScrutineerUi, ThemeMode, UiAction, UiSnapshot, install_fonts,
 };
 
 use crate::state::{SavedSmartList, UserState, cache_db_path, open_in_file_manager};
@@ -55,6 +56,12 @@ struct DesktopApp {
     /// Bumped when favourites or brand aliases change, so the UI refreshes filters.
     state_generation: u64,
     applied_zoom: Option<f32>,
+    drive_status: DriveStatus,
+    drive_rx: Option<Receiver<DriveOutcome>>,
+    /// Installed weather presets (`content/weather`).
+    weathers: Vec<String>,
+    /// Driver name / nationality from the player's existing `race.ini`.
+    driver: (String, String),
 }
 
 impl DesktopApp {
@@ -83,7 +90,12 @@ impl DesktopApp {
             data_generation: 0,
             state_generation: 0,
             applied_zoom: None,
+            drive_status: DriveStatus::Idle,
+            drive_rx: None,
+            weathers: Vec::new(),
+            driver: ("Player".into(), String::new()),
         };
+        app.refresh_game_info();
         let prefs = app.saved_preferences();
         app.ui.apply_preferences(&ctx, prefs);
 
@@ -91,6 +103,91 @@ impl DesktopApp {
             app.start_scan(&ctx);
         }
         app
+    }
+
+    /// Re-read per-install game info used by Quick Drive.
+    fn refresh_game_info(&mut self) {
+        self.weathers = self
+            .paths
+            .as_ref()
+            .map(|p| scrutineer_launch::list_weathers(&p.install_dir))
+            .unwrap_or_default();
+        if let Some(identity) = self
+            .docs_dir
+            .as_deref()
+            .and_then(scrutineer_launch::read_driver_identity)
+        {
+            self.driver = identity;
+        }
+    }
+
+    /// Validate, write `race.ini`, start `acs.exe`, and wait for it on a background thread.
+    fn start_drive(&mut self, ctx: &egui::Context, req: DriveRequest) {
+        if self.drive_rx.is_some() {
+            return;
+        }
+        if !cfg!(windows) {
+            self.drive_status = DriveStatus::Failed {
+                key: "drive-err-unsupported",
+                detail: None,
+            };
+            return;
+        }
+        let (Some(paths), Some(docs)) = (self.paths.clone(), self.docs_dir.clone()) else {
+            self.drive_status = DriveStatus::Failed {
+                key: "drive-err-no-docs",
+                detail: None,
+            };
+            return;
+        };
+        if scrutineer_paths::steam_running() == Some(false) {
+            self.drive_status = DriveStatus::Failed {
+                key: "drive-err-steam",
+                detail: None,
+            };
+            return;
+        }
+        match scrutineer_launch::launch(&paths.install_dir, &docs, &req) {
+            Ok(game) => {
+                let (tx, rx) = mpsc::channel();
+                let ctx_clone = ctx.clone();
+                thread::spawn(move || {
+                    let _ = tx.send(game.wait(&docs));
+                    ctx_clone.request_repaint();
+                });
+                self.drive_rx = Some(rx);
+                self.drive_status = DriveStatus::Running;
+                self.user_state.last_drive = Some(req);
+                self.user_state.save();
+            }
+            Err(e) => {
+                let key = match e {
+                    LaunchError::GameExeMissing(_) | LaunchError::Spawn(_) => "drive-err-launch",
+                    LaunchError::WriteRaceIni(_) => "drive-err-no-docs",
+                };
+                self.drive_status = DriveStatus::Failed {
+                    key,
+                    detail: Some(e.to_string()),
+                };
+            }
+        }
+    }
+
+    fn poll_drive(&mut self) {
+        let Some(rx) = &self.drive_rx else {
+            return;
+        };
+        match rx.try_recv() {
+            Ok(outcome) => {
+                self.drive_status = DriveStatus::Finished(outcome);
+                self.drive_rx = None;
+            }
+            Err(TryRecvError::Disconnected) => {
+                self.drive_status = DriveStatus::Finished(DriveOutcome::default());
+                self.drive_rx = None;
+            }
+            Err(TryRecvError::Empty) => {}
+        }
     }
 
     fn start_scan(&mut self, ctx: &egui::Context) {
@@ -172,6 +269,7 @@ impl DesktopApp {
                         self.docs_dir = valid.documents_dir();
                         self.paths = Some(valid);
                         self.path_error = None;
+                        self.refresh_game_info();
                         self.user_state.custom_ac_path = Some(trimmed.to_string());
                         self.user_state.save();
                         if self.user_state.first_run_complete {
@@ -216,6 +314,7 @@ impl DesktopApp {
                     self.user_state.locale = Some(prefs.locale.code().to_string());
                     self.user_state.save();
                 }
+                UiAction::StartDrive(req) => self.start_drive(ctx, req),
                 UiAction::RemoveSmartList(idx) => {
                     if idx < self.user_state.smart_lists.len() {
                         self.user_state.smart_lists.remove(idx);
@@ -230,6 +329,7 @@ impl DesktopApp {
 impl eframe::App for DesktopApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.poll_scan();
+        self.poll_drive();
         self.thumbs.poll(ctx);
 
         // Zoom multiplies the OS display scale instead of replacing it (HiDPI-safe).
@@ -271,6 +371,11 @@ impl eframe::App for DesktopApp {
             detail_panel_width: self.user_state.detail_panel_width,
             brand_aliases: &self.user_state.brand_aliases,
             smart_lists: &smart_lists,
+            drive_status: &self.drive_status,
+            weathers: &self.weathers,
+            last_drive: self.user_state.last_drive.as_ref(),
+            driver_name: &self.driver.0,
+            nationality: &self.driver.1,
         };
 
         let actions = self

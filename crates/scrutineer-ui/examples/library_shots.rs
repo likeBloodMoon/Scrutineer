@@ -6,7 +6,7 @@ use eframe::egui::{
     self, ColorImage, TextureHandle, TextureOptions, UserData, Vec2, ViewportCommand,
 };
 use scrutineer_content::{Car, CarSpecs, Skin, Track};
-use scrutineer_ui::{ScrutineerUi, ThemeMode, UiSnapshot, apply_theme, install_fonts};
+use scrutineer_ui::{DriveStatus, ScrutineerUi, ThemeMode, UiSnapshot, apply_theme, install_fonts};
 
 #[derive(Copy, Clone)]
 enum ShotScenario {
@@ -305,6 +305,11 @@ impl eframe::App for ShotApp {
             detail_panel_width: Some(540.0),
             brand_aliases: &self.aliases,
             smart_lists: &self.smart_lists,
+            drive_status: &DriveStatus::Idle,
+            weathers: &[],
+            last_drive: None,
+            driver_name: "Player",
+            nationality: "",
         };
 
         let _ = self.ui.update(ctx, &snap, |path| {
