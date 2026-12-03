@@ -1,0 +1,10 @@
+# Conditions card below the fold, then drag the sun to the evening.
+section drive
+size 1280 800
+scroll -600 700 500
+wait 5
+shot conditions
+drag 735 232 1000 232
+shot evening
+theme light
+shot evening_light

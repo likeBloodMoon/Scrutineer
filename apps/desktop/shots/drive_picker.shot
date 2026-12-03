@@ -1,0 +1,11 @@
+# Car picker: open from the hero card, search, close with Escape.
+section drive
+size 1280 800
+click 466 160
+shot open
+type ferrari
+shot search
+key Escape
+shot closed
+click 1003 160
+shot track
