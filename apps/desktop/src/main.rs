@@ -292,14 +292,20 @@ impl DesktopApp {
             .and_then(|c| c.skins.first())
             .map(|s| s.id.clone())
             .unwrap_or_default();
+        if self.steam_id.is_none() {
+            self.steam_id = scrutineer_paths::detect_steam_id();
+        }
         let req = OnlineJoinRequest {
             server_ip: server.ip,
             server_port: server.port,
             http_port: server.cport,
             server_name: server.name,
+            track_id: server.track_id,
+            layout_id: server.layout_id,
             car_id,
             skin_id,
             password,
+            guid: self.steam_id.clone().unwrap_or_default(),
             driver_name: self.driver.0.clone(),
             nationality: self.driver.1.clone(),
         };

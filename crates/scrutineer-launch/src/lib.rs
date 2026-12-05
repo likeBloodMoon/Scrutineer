@@ -379,16 +379,19 @@ pub struct OnlineJoinRequest {
     pub server_port: u16,
     pub http_port: u16,
     pub server_name: String,
+    pub track_id: String,
+    pub layout_id: String,
     pub car_id: String,
     pub skin_id: String,
     pub password: String,
+    pub guid: String,
     pub driver_name: String,
     pub nationality: String,
 }
 
 /// Render `race.ini` for joining an online Assetto Corsa server.
 pub fn online_race_ini(req: &OnlineJoinRequest) -> String {
-    let mut s = String::with_capacity(1024);
+    let mut s = String::with_capacity(2048);
     let mut section = |name: &str, kv: &[(&str, String)]| {
         let _ = writeln!(s, "[{name}]");
         for (k, v) in kv {
@@ -402,6 +405,25 @@ pub fn online_race_ini(req: &OnlineJoinRequest) -> String {
     section("REPLAY", &[("ACTIVE", "0".into())]);
     section("RESTART", &[("ACTIVE", "0".into())]);
     section(
+        "RACE",
+        &[
+            ("MODEL", req.car_id.clone()),
+            ("MODEL_CONFIG", String::new()),
+            ("SKIN", req.skin_id.clone()),
+            ("TRACK", req.track_id.clone()),
+            ("CONFIG_TRACK", req.layout_id.clone()),
+            ("AI_LEVEL", "100".into()),
+            ("CARS", "1".into()),
+            ("DRIFT_MODE", "0".into()),
+            ("FIXED_SETUP", "0".into()),
+            ("PENALTIES", "1".into()),
+            ("JUMP_START_PENALTY", "0".into()),
+            ("RACE_LAPS", "0".into()),
+        ],
+    );
+    section("OPTIONS", &[("USE_MPH", "0".into())]);
+    section("LAP_INVALIDATOR", &[("ALLOWED_TYRES_OUT", "-1".into())]);
+    section(
         "REMOTE",
         &[
             ("ACTIVE", "1".into()),
@@ -410,10 +432,10 @@ pub fn online_race_ini(req: &OnlineJoinRequest) -> String {
             ("SERVER_HTTP_PORT", req.http_port.to_string()),
             ("SERVER_NAME", req.server_name.clone()),
             ("REQUESTED_CAR", req.car_id.clone()),
+            ("GUID", req.guid.clone()),
             ("PASSWORD", req.password.clone()),
             ("NAME", req.driver_name.clone()),
             ("TEAM", String::new()),
-            ("GUID", String::new()),
         ],
     );
     section(
@@ -421,7 +443,7 @@ pub fn online_race_ini(req: &OnlineJoinRequest) -> String {
         &[
             ("SETUP", String::new()),
             ("SKIN", req.skin_id.clone()),
-            ("MODEL", req.car_id.clone()),
+            ("MODEL", "-".into()),
             ("MODEL_CONFIG", String::new()),
             ("BALLAST", "0".into()),
             ("RESTRICTOR", "0".into()),
@@ -430,7 +452,48 @@ pub fn online_race_ini(req: &OnlineJoinRequest) -> String {
             ("NATION_CODE", req.nationality.clone()),
         ],
     );
-    section("OPTIONS", &[("USE_MPH", "0".into())]);
+    section(
+        "SESSION_0",
+        &[
+            ("NAME", "Practice".into()),
+            ("TYPE", "1".into()),
+            ("DURATION_MINUTES", "0".into()),
+            ("SPAWN_SET", "PIT".into()),
+        ],
+    );
+    section(
+        "LIGHTING",
+        &[
+            ("SUN_ANGLE", "0.00".into()),
+            ("TIME_MULT", "1.0".into()),
+            ("CLOUD_SPEED", "0.200".into()),
+        ],
+    );
+    section("WEATHER", &[("NAME", "3_clear".into())]);
+    section(
+        "TEMPERATURE",
+        &[("AMBIENT", "24".into()), ("ROAD", "30".into())],
+    );
+    section(
+        "DYNAMIC_TRACK",
+        &[
+            ("SESSION_START", "100".into()),
+            ("RANDOMNESS", "0".into()),
+            ("LAP_GAIN", "1".into()),
+            ("SESSION_TRANSFER", "100".into()),
+        ],
+    );
+    section(
+        "GHOST_CAR",
+        &[
+            ("RECORDING", "0".into()),
+            ("PLAYING", "0".into()),
+            ("SECONDS_ADVANTAGE", "0".into()),
+            ("LOAD", "0".into()),
+            ("FILE", String::new()),
+            ("ENABLED", "0".into()),
+        ],
+    );
     s
 }
 
@@ -832,9 +895,12 @@ mod tests {
             server_port: 9600,
             http_port: 8081,
             server_name: "Nordschleife Tourist".into(),
+            track_id: "ks_nordschleife".into(),
+            layout_id: "touristenfahrten".into(),
             car_id: "ks_porsche_911_gt3_rs".into(),
             skin_id: "00_white".into(),
             password: "secret".into(),
+            guid: "76561198000000001".into(),
             driver_name: "Driver".into(),
             nationality: "DEU".into(),
         };
@@ -843,13 +909,24 @@ mod tests {
         assert_eq!(ini_value(&ini, "REMOTE", "SERVER_IP"), Some("198.51.100.7"));
         assert_eq!(ini_value(&ini, "REMOTE", "SERVER_PORT"), Some("9600"));
         assert_eq!(ini_value(&ini, "REMOTE", "SERVER_HTTP_PORT"), Some("8081"));
+        assert_eq!(ini_value(&ini, "REMOTE", "GUID"), Some("76561198000000001"));
         assert_eq!(
             ini_value(&ini, "REMOTE", "REQUESTED_CAR"),
             Some("ks_porsche_911_gt3_rs")
         );
         assert_eq!(ini_value(&ini, "REMOTE", "PASSWORD"), Some("secret"));
+        assert_eq!(ini_value(&ini, "RACE", "TRACK"), Some("ks_nordschleife"));
+        assert_eq!(
+            ini_value(&ini, "RACE", "CONFIG_TRACK"),
+            Some("touristenfahrten")
+        );
+        assert_eq!(
+            ini_value(&ini, "RACE", "MODEL"),
+            Some("ks_porsche_911_gt3_rs")
+        );
         assert_eq!(ini_value(&ini, "BENCHMARK", "ACTIVE"), Some("0"));
         assert_eq!(ini_value(&ini, "REPLAY", "ACTIVE"), Some("0"));
         assert_eq!(ini_value(&ini, "CAR_0", "SKIN"), Some("00_white"));
+        assert_eq!(ini_value(&ini, "CAR_0", "MODEL"), Some("-"));
     }
 }
