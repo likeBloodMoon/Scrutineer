@@ -339,7 +339,7 @@ impl eframe::App for GalleryApp {
             .frame(
                 egui::Frame::NONE
                     .fill(p.bg_surface)
-                    .stroke(Stroke::new(1.0, p.border_subtle))
+                    .stroke(Stroke::new(1.0_f32, p.border_subtle))
                     .inner_margin(Margin::symmetric(12, 5)),
             )
             .show(ctx, |ui| {
@@ -364,7 +364,7 @@ impl eframe::App for GalleryApp {
             .frame(
                 egui::Frame::NONE
                     .fill(p.bg_surface)
-                    .stroke(Stroke::new(1.0, p.border_subtle))
+                    .stroke(Stroke::new(1.0_f32, p.border_subtle))
                     .inner_margin(Margin::same(Spacing::LG as i8)),
             )
             .show(ctx, |ui| {

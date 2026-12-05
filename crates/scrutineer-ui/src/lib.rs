@@ -1,3 +1,7 @@
+// egui 0.31's `Stroke::new` takes `impl Into<f32>`, triggering Rust 1.100+'s
+// `float_literal_f32_fallback` lint on `Stroke::new(1.0, ...)`.
+#![allow(unknown_lints, float_literal_f32_fallback)]
+
 pub mod app_ui;
 pub mod components;
 pub mod copy;
