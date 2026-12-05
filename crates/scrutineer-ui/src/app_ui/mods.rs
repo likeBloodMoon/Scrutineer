@@ -31,6 +31,14 @@ pub enum ModTypeFilter {
     Tracks,
 }
 
+#[derive(PartialEq, Eq)]
+struct ModsCacheKey {
+    data_generation: u64,
+    type_filter: ModTypeFilter,
+    show_official: bool,
+    filter: String,
+}
+
 #[derive(Default)]
 pub struct ModsUiState {
     pub tab: ModsTab,
@@ -41,6 +49,8 @@ pub struct ModsUiState {
     pub filter: String,
     /// Currently inspected mod in the right-hand detail panel.
     pub selected: Option<(ModKind, String)>,
+    cache_key: Option<ModsCacheKey>,
+    cached_rows: Vec<(ModKind, usize)>,
 }
 
 struct InstalledModRow<'a> {
@@ -73,7 +83,7 @@ impl ScrutineerUi {
                     .iter()
                     .position(|t| &t.id == id)
                     .map(|i| (ModKind::Track, i)),
-                ModKind::App => None,
+                ModKind::App | ModKind::Skin => None,
             };
             if found.is_some() {
                 return found;
@@ -318,8 +328,12 @@ impl ScrutineerUi {
                                         .font(TypeScale::mono_caption())
                                         .color(p.text_muted),
                                 );
+                                let display_id = match &item.parent_car {
+                                    Some(car_id) => format!("{car_id} / {}", item.id),
+                                    None => item.id.clone(),
+                                };
                                 ui.label(
-                                    RichText::new(&item.id)
+                                    RichText::new(display_id)
                                         .font(FontId::new(TypeScale::BODY, semibold_family()))
                                         .color(p.text_primary),
                                 );
@@ -514,87 +528,59 @@ impl ScrutineerUi {
         });
         ui.add_space(Spacing::MD);
 
-        let q = self.mods_ui.filter.trim().to_ascii_lowercase();
-        let show_cars = matches!(
-            self.mods_ui.type_filter,
-            ModTypeFilter::All | ModTypeFilter::Cars
-        );
-        let show_tracks = matches!(
-            self.mods_ui.type_filter,
-            ModTypeFilter::All | ModTypeFilter::Tracks
-        );
-
-        let mut rows: Vec<InstalledModRow<'a>> = Vec::new();
-        if show_cars {
-            for (index, c) in snap.cars.iter().enumerate() {
-                let official = is_official_car(&c.id);
-                if official && !self.mods_ui.show_official {
-                    continue;
+        let desired_key = ModsCacheKey {
+            data_generation: snap.data_generation,
+            type_filter: self.mods_ui.type_filter,
+            show_official: self.mods_ui.show_official,
+            filter: self.mods_ui.filter.clone(),
+        };
+        if self.mods_ui.cache_key.as_ref() != Some(&desired_key) {
+            let q = desired_key.filter.trim().to_ascii_lowercase();
+            let show_cars = matches!(
+                desired_key.type_filter,
+                ModTypeFilter::All | ModTypeFilter::Cars
+            );
+            let show_tracks = matches!(
+                desired_key.type_filter,
+                ModTypeFilter::All | ModTypeFilter::Tracks
+            );
+            self.mods_ui.cached_rows.clear();
+            if show_cars {
+                for (index, c) in snap.cars.iter().enumerate() {
+                    if is_official_car(&c.id) && !desired_key.show_official {
+                        continue;
+                    }
+                    if !q.is_empty()
+                        && !c.name.to_ascii_lowercase().contains(&q)
+                        && !c.id.to_ascii_lowercase().contains(&q)
+                        && !c.brand.to_ascii_lowercase().contains(&q)
+                        && !c.author.to_ascii_lowercase().contains(&q)
+                    {
+                        continue;
+                    }
+                    self.mods_ui.cached_rows.push((ModKind::Car, index));
                 }
-                if !q.is_empty()
-                    && !c.name.to_ascii_lowercase().contains(&q)
-                    && !c.id.to_ascii_lowercase().contains(&q)
-                    && !c.brand.to_ascii_lowercase().contains(&q)
-                    && !c.author.to_ascii_lowercase().contains(&q)
-                {
-                    continue;
-                }
-                let skins_str = if c.skins.len() == 1 {
-                    "1 skin".to_string()
-                } else if !c.skins.is_empty() {
-                    format!("{} skins", c.skins.len())
-                } else {
-                    String::new()
-                };
-                let subtitle = join_meta(&[&c.brand, &c.class, &skins_str]);
-                rows.push(InstalledModRow {
-                    kind: ModKind::Car,
-                    index,
-                    id: &c.id,
-                    name: &c.name,
-                    subtitle,
-                    preview: c.preview.as_deref(),
-                    dir: &c.dir,
-                    official,
-                });
             }
-        }
-        if show_tracks {
-            for (index, t) in snap.tracks.iter().enumerate() {
-                let official = is_official_track(&t.id);
-                if official && !self.mods_ui.show_official {
-                    continue;
+            if show_tracks {
+                for (index, t) in snap.tracks.iter().enumerate() {
+                    if is_official_track(&t.id) && !desired_key.show_official {
+                        continue;
+                    }
+                    if !q.is_empty()
+                        && !t.name.to_ascii_lowercase().contains(&q)
+                        && !t.id.to_ascii_lowercase().contains(&q)
+                        && !t.country.to_ascii_lowercase().contains(&q)
+                    {
+                        continue;
+                    }
+                    self.mods_ui.cached_rows.push((ModKind::Track, index));
                 }
-                if !q.is_empty()
-                    && !t.name.to_ascii_lowercase().contains(&q)
-                    && !t.id.to_ascii_lowercase().contains(&q)
-                    && !t.country.to_ascii_lowercase().contains(&q)
-                {
-                    continue;
-                }
-                let layouts_str = if t.layouts.len() > 1 {
-                    format!("{} layouts", t.layouts.len())
-                } else if t.layouts.len() == 1 {
-                    "1 layout".to_string()
-                } else {
-                    String::new()
-                };
-                let subtitle = join_meta(&[&t.country, &layouts_str]);
-                rows.push(InstalledModRow {
-                    kind: ModKind::Track,
-                    index,
-                    id: &t.id,
-                    name: &t.name,
-                    subtitle,
-                    preview: t.preview.as_deref(),
-                    dir: &t.dir,
-                    official,
-                });
             }
+            self.mods_ui.cache_key = Some(desired_key);
         }
 
-        if rows.is_empty() {
-            if !q.is_empty() {
+        if self.mods_ui.cached_rows.is_empty() {
+            if !self.mods_ui.filter.trim().is_empty() {
                 if empty_state(
                     ui,
                     p,
@@ -609,7 +595,7 @@ impl ScrutineerUi {
                     ui,
                     p,
                     "No community mods installed yet",
-                    "Drop any .zip or .7z car or track archive onto this window to install it.",
+                    "Drop any .zip or .7z car, track, or skin archive onto this window to install it.",
                     None,
                 );
             }
@@ -617,14 +603,58 @@ impl ScrutineerUi {
         }
 
         let row_h = 80.0;
+        let total_rows = self.mods_ui.cached_rows.len();
         ScrollArea::vertical().auto_shrink([false; 2]).show_rows(
             ui,
             row_h,
-            rows.len(),
+            total_rows,
             |ui, range| {
                 self.last_visible_items = range.len();
                 for i in range {
-                    let row = &rows[i];
+                    let (kind, index) = self.mods_ui.cached_rows[i];
+                    let row = match kind {
+                        ModKind::Car => {
+                            let c = &snap.cars[index];
+                            let skins_str = if c.skins.len() == 1 {
+                                "1 skin".to_string()
+                            } else if !c.skins.is_empty() {
+                                format!("{} skins", c.skins.len())
+                            } else {
+                                String::new()
+                            };
+                            InstalledModRow {
+                                kind: ModKind::Car,
+                                index,
+                                id: &c.id,
+                                name: &c.name,
+                                subtitle: join_meta(&[&c.brand, &c.class, &skins_str]),
+                                preview: c.preview.as_deref(),
+                                dir: &c.dir,
+                                official: is_official_car(&c.id),
+                            }
+                        }
+                        ModKind::Track => {
+                            let t = &snap.tracks[index];
+                            let layouts_str = if t.layouts.len() > 1 {
+                                format!("{} layouts", t.layouts.len())
+                            } else if t.layouts.len() == 1 {
+                                "1 layout".to_string()
+                            } else {
+                                String::new()
+                            };
+                            InstalledModRow {
+                                kind: ModKind::Track,
+                                index,
+                                id: &t.id,
+                                name: &t.name,
+                                subtitle: join_meta(&[&t.country, &layouts_str]),
+                                preview: t.preview.as_deref(),
+                                dir: &t.dir,
+                                official: is_official_track(&t.id),
+                            }
+                        }
+                        ModKind::App | ModKind::Skin => continue,
+                    };
                     let card_h = row_h - Spacing::SM;
                     let avail_w = ui.available_width();
                     let is_selected = self
@@ -781,7 +811,7 @@ impl ScrutineerUi {
                                 self.selected_layout = 0;
                                 self.expand_description = false;
                             }
-                            ModKind::App => {}
+                            ModKind::App | ModKind::Skin => {}
                         }
                     }
                 }

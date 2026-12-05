@@ -247,6 +247,13 @@ impl ScrutineerUi {
     pub(super) fn summary_line(&self, snap: &UiSnapshot<'_>) -> String {
         let f = &self.drive_form;
         let mut parts: Vec<String> = Vec::new();
+        if let Some(&pb_ms) = snap.best_laps.get(&(
+            f.car_id.clone(),
+            f.track_id.clone(),
+            f.layout_id.clone().unwrap_or_default(),
+        )) {
+            parts.push(format!("PB {}", scrutineer_launch::format_lap(pb_ms)));
+        }
         parts.push(
             txt(match f.mode {
                 SessionMode::Practice => "drive-mode-practice",

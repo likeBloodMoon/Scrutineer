@@ -84,15 +84,42 @@ impl ScrutineerUi {
                     .font(FontId::new(TypeScale::SUBHEAD, semibold_family()))
                     .color(p.text_primary),
             );
-            let gp = self
-                .gamepad
-                .connected_name()
-                .unwrap_or_else(|| "No controller connected".into());
+            ui.checkbox(
+                &mut self.gamepad_enabled,
+                "Enable native gamepad navigation (disable if using Steam Input)",
+            );
+            let gp = if !self.gamepad_enabled {
+                "Native gamepad polling disabled".into()
+            } else {
+                self.gamepad
+                    .connected_name()
+                    .unwrap_or_else(|| "No controller connected".into())
+            };
             ui.label(
                 RichText::new(gp)
                     .font(TypeScale::body())
                     .color(p.text_secondary),
             );
+
+            ui.add_space(Spacing::LG);
+            ui.label(
+                RichText::new("Storage & Cache")
+                    .font(FontId::new(TypeScale::SUBHEAD, semibold_family()))
+                    .color(p.text_primary),
+            );
+            ui.label(
+                RichText::new(
+                    "Clears the SQLite scan cache, disk thumbnails, and cached online server list, then rescans.",
+                )
+                .font(TypeScale::caption())
+                .color(p.text_secondary),
+            );
+            ui.add_space(Spacing::XS);
+            if button(ui, p, ButtonVariant::Secondary, "Clear caches & rescan", true, false)
+                .clicked()
+            {
+                actions.push(UiAction::ClearCaches);
+            }
 
             ui.add_space(Spacing::LG);
             callout(

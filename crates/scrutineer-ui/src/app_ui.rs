@@ -23,6 +23,7 @@ use crate::filters::{
 use crate::fonts::semibold_family;
 use crate::gamepad::{GamepadInput, NavAction};
 use crate::theme::{Motion, Palette, Radius, Spacing, ThemeMode, TypeScale, apply_theme};
+use scrutineer_evo::EvoMod;
 use scrutineer_install::{ArchivePreview, DisabledMod, ModKind};
 use scrutineer_launch::{DriveOutcome, DriveRequest, GameFeatures, WeatherPreset};
 use scrutineer_online::{ServerInfo, ServerLiveDetails};
@@ -30,6 +31,7 @@ use scrutineer_online::{ServerInfo, ServerLiveDetails};
 mod chrome;
 mod detail;
 mod drive;
+mod evo;
 mod first_run;
 mod library;
 mod mods;
@@ -161,6 +163,7 @@ pub enum UiAction {
     JoinServer {
         server: Box<ServerInfo>,
         car_id: String,
+        skin_id: String,
         password: String,
     },
     /// Fetch live player list and car slots from `http://<ip>:<cport>/JSON|`.
@@ -168,6 +171,17 @@ pub enum UiAction {
         ip: String,
         cport: u16,
     },
+    /// Clear SQLite scan cache, disk thumbnails, and online server cache, then rescan.
+    ClearCaches,
+    /// Install a dropped `.kspkg` car mod into AC EVO's `Saved Games/ACE/mods`.
+    InstallEvoKspkg(PathBuf),
+    /// Enable or disable an AC EVO `.kspkg` car mod.
+    SetEvoModEnabled {
+        file_name: String,
+        enabled: bool,
+    },
+    /// Permanently delete a disabled AC EVO `.kspkg` file.
+    DeleteDisabledEvoMod(String),
 }
 
 /// State of the Quick Drive game process, owned by the host.
@@ -184,12 +198,13 @@ pub enum DriveStatus {
     },
 }
 
-/// User-facing appearance settings, persisted by `apps/desktop`.
+/// User-facing appearance & input settings, persisted by `apps/desktop`.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Preferences {
     pub theme_mode: ThemeMode,
     pub ui_scale: f32,
     pub reduce_motion: bool,
+    pub gamepad_enabled: bool,
 }
 
 impl Default for Preferences {
@@ -198,6 +213,7 @@ impl Default for Preferences {
             theme_mode: ThemeMode::Dark,
             ui_scale: 1.0,
             reduce_motion: false,
+            gamepad_enabled: true,
         }
     }
 }
@@ -257,6 +273,12 @@ pub struct UiSnapshot<'a> {
     pub favorite_servers: &'a HashSet<String>,
     pub server_details: Option<&'a ServerLiveDetails>,
     pub server_details_loading: bool,
+    /// Personal best valid lap times (ms) keyed by `(car_id, track_id, layout_id)`.
+    pub best_laps: &'a HashMap<(String, String, String), u32>,
+    /// Phase 6: AC EVO `.kspkg` car mods.
+    pub evo_mods_dir: Option<&'a Path>,
+    pub evo_mods: &'a [EvoMod],
+    pub evo_error: Option<&'a str>,
 }
 
 /// Pure UI state machine — performs zero disk or network I/O.
@@ -264,6 +286,7 @@ pub struct ScrutineerUi {
     pub theme_mode: ThemeMode,
     pub ui_scale: f32,
     pub reduce_motion: bool,
+    pub gamepad_enabled: bool,
     pub section: Section,
     pub library_tab: LibraryTab,
     pub view_mode: ViewMode,
@@ -306,6 +329,7 @@ pub struct ScrutineerUi {
     pub drive_form: DriveRequest,
     drive_form_seeded: bool,
     drive_ui: drive::DriveUiState,
+    evo_ui: evo::EvoUiState,
     mods_ui: mods::ModsUiState,
     online_ui: online::OnlineUiState,
 
@@ -345,6 +369,7 @@ impl ScrutineerUi {
             theme_mode: ThemeMode::Dark,
             ui_scale: 1.0,
             reduce_motion: false,
+            gamepad_enabled: true,
             section: Section::Library,
             library_tab: LibraryTab::Cars,
             view_mode: ViewMode::Grid,
@@ -382,6 +407,7 @@ impl ScrutineerUi {
             drive_form: DriveRequest::default(),
             drive_form_seeded: false,
             drive_ui: drive::DriveUiState::default(),
+            evo_ui: evo::EvoUiState::default(),
             mods_ui: mods::ModsUiState::default(),
             online_ui: online::OnlineUiState::default(),
             selected_car: None,
@@ -413,6 +439,7 @@ impl ScrutineerUi {
             theme_mode: self.theme_mode,
             ui_scale: self.ui_scale,
             reduce_motion: self.reduce_motion,
+            gamepad_enabled: self.gamepad_enabled,
         }
     }
 
@@ -421,6 +448,7 @@ impl ScrutineerUi {
         self.theme_mode = prefs.theme_mode;
         self.ui_scale = prefs.ui_scale.clamp(0.5, 3.0);
         self.reduce_motion = prefs.reduce_motion;
+        self.gamepad_enabled = prefs.gamepad_enabled;
         apply_theme(ctx, self.theme_mode);
     }
 
@@ -455,7 +483,7 @@ impl ScrutineerUi {
         }
 
         // egui only repaints on window input; keep polling while a controller is attached.
-        if self.gamepad.is_connected() {
+        if self.gamepad_enabled && self.gamepad.is_connected() {
             ctx.request_repaint_after(Duration::from_millis(33));
         }
         actions
@@ -864,22 +892,7 @@ impl ScrutineerUi {
                         self.show_mods(ui, &p, motion, snap, &mut get_thumb, &mut actions);
                     }
                     Section::Evo => {
-                        self.last_visible_items = 0;
-                        callout(
-                            ui,
-                            &p,
-                            StatusKind::Info,
-                            "EVO Car Mods Only",
-                            txt("evo-track-scope-notice"),
-                        );
-                        ui.add_space(Spacing::MD);
-                        let _ = empty_state(
-                            ui,
-                            &p,
-                            "Assetto Corsa EVO — Phase 6",
-                            "Manage .kspkg car mods from Saved Games/ACE/mods once Phase 6 begins.",
-                            None,
-                        );
+                        self.show_evo(ui, &p, snap, &mut actions);
                     }
                 }
             });
@@ -935,7 +948,7 @@ impl ScrutineerUi {
                         .inner_margin(Margin::symmetric(24, 14))
                         .show(ui, |ui| {
                             ui.label(
-                                RichText::new("Drop .zip or .7z archive to inspect & install")
+                                RichText::new("Drop .zip, .7z, or EVO .kspkg file to install")
                                     .font(FontId::new(TypeScale::SUBHEAD, semibold_family()))
                                     .color(p.text_primary),
                             );
@@ -943,9 +956,18 @@ impl ScrutineerUi {
                 });
         }
         if let Some(path) = dropped_files.into_iter().next() {
-            self.section = Section::Mods;
-            self.mods_ui.tab = mods::ModsTab::Queue;
-            actions.push(UiAction::DropArchive(path));
+            let is_kspkg = path
+                .extension()
+                .and_then(|s| s.to_str())
+                .is_some_and(|e| e.eq_ignore_ascii_case("kspkg"));
+            if is_kspkg {
+                self.section = Section::Evo;
+                actions.push(UiAction::InstallEvoKspkg(path));
+            } else {
+                self.section = Section::Mods;
+                self.mods_ui.tab = mods::ModsTab::Queue;
+                actions.push(UiAction::DropArchive(path));
+            }
         }
 
         // Undo toast (bottom-right) + Ctrl+Z when not editing text.
@@ -1149,8 +1171,12 @@ impl ScrutineerUi {
             }
         }
 
-        // Poll gilrs gamepad
-        let gp_actions = self.gamepad.poll();
+        // Poll gilrs gamepad (when enabled in Settings)
+        let gp_actions = if self.gamepad_enabled {
+            self.gamepad.poll()
+        } else {
+            Vec::new()
+        };
         if !gp_actions.is_empty() {
             self.scroll_to_focus = true;
             for act in gp_actions {
@@ -1470,6 +1496,10 @@ mod tests {
                 favorite_servers: &self.favs,
                 server_details: None,
                 server_details_loading: false,
+                best_laps: &HashMap::new(),
+                evo_mods_dir: None,
+                evo_mods: &[],
+                evo_error: None,
             };
             let mut actions = Vec::new();
             let _ = self.ctx.run(egui::RawInput::default(), |ctx| {
@@ -1539,6 +1569,7 @@ mod tests {
             theme_mode: ThemeMode::Light,
             ui_scale: 9.0,
             reduce_motion: true,
+            gamepad_enabled: false,
         };
         ui.apply_preferences(&ctx, prefs);
         assert_eq!(

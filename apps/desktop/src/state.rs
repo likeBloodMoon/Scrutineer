@@ -33,8 +33,12 @@ pub struct UserState {
     pub theme: Option<String>,
     #[serde(default)]
     pub ui_scale: Option<f32>,
+    /// Reduce UI animations.
     #[serde(default)]
     pub reduce_motion: bool,
+    /// Native `gilrs` gamepad polling (disable if using Steam Input desktop bindings).
+    #[serde(default = "default_true")]
+    pub gamepad_enabled: bool,
     /// Last Quick Drive session, for "Drive again".
     #[serde(default)]
     pub last_drive: Option<scrutineer_launch::DriveRequest>,
@@ -47,6 +51,10 @@ pub struct UserState {
     /// Starred online server keys (`ip:port`).
     #[serde(default)]
     pub favorite_servers: HashSet<String>,
+}
+
+fn default_true() -> bool {
+    true
 }
 
 impl UserState {
@@ -124,6 +132,14 @@ pub fn cache_db_path() -> Option<PathBuf> {
 
 pub fn online_cache_path() -> Option<PathBuf> {
     config_dir().map(|d| d.join("online_servers_cache.json"))
+}
+
+pub fn thumb_cache_dir() -> Option<PathBuf> {
+    config_dir().map(|d| d.join("thumbs"))
+}
+
+pub fn laps_db_path() -> Option<PathBuf> {
+    config_dir().map(|d| d.join("laps.sqlite"))
 }
 
 fn config_dir() -> Option<PathBuf> {

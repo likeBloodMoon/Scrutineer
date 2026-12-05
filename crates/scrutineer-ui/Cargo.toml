@@ -8,6 +8,7 @@ license.workspace = true
 egui.workspace = true
 gilrs.workspace = true
 scrutineer-content = { path = "../scrutineer-content" }
+scrutineer-evo = { path = "../scrutineer-evo" }
 scrutineer-install = { path = "../scrutineer-install" }
 scrutineer-launch = { path = "../scrutineer-launch" }
 scrutineer-online = { path = "../scrutineer-online" }

@@ -3,6 +3,7 @@ resolver = "3"
 members = [
     "crates/scrutineer-paths",
     "crates/scrutineer-content",
+    "crates/scrutineer-evo",
     "crates/scrutineer-install",
     "crates/scrutineer-launch",
     "crates/scrutineer-online",

@@ -325,6 +325,10 @@ impl eframe::App for ShotApp {
             favorite_servers: &self.favs,
             server_details: None,
             server_details_loading: false,
+            best_laps: &HashMap::new(),
+            evo_mods_dir: None,
+            evo_mods: &[],
+            evo_error: None,
         };
 
         let _ = self.ui.update(ctx, &snap, |path| {

@@ -646,13 +646,71 @@ fn find_game_exe(install_dir: &Path) -> Result<PathBuf, LaunchError> {
 
 fn spawn_game(install_dir: &Path, exe: &Path) -> Result<RunningGame, LaunchError> {
     let started = SystemTime::now();
+    #[cfg(windows)]
     let child = Command::new(exe)
         .current_dir(install_dir)
         .env("SteamAppId", AC_STEAM_APP_ID)
         .env("SteamGameId", AC_STEAM_APP_ID)
         .spawn()
         .map_err(LaunchError::Spawn)?;
+
+    #[cfg(not(windows))]
+    let child = spawn_game_linux(install_dir, exe).map_err(LaunchError::Spawn)?;
+
     Ok(RunningGame { child, started })
+}
+
+#[cfg(not(windows))]
+fn spawn_game_linux(install_dir: &Path, exe: &Path) -> io::Result<Child> {
+    // `install_dir` is `<steam_lib>/steamapps/common/assettocorsa`.
+    if let Some(steamapps) = install_dir.parent().and_then(Path::parent)
+        && let Some(proton) = find_proton_binary(steamapps)
+    {
+        let compat_data = steamapps.join("compatdata").join(AC_STEAM_APP_ID);
+        let steam_root = steamapps.parent().unwrap_or(steamapps);
+        return Command::new(proton)
+            .arg("waitforexitandrun")
+            .arg(exe)
+            .current_dir(install_dir)
+            .env("STEAM_COMPAT_DATA_PATH", compat_data)
+            .env("STEAM_COMPAT_CLIENT_INSTALL_PATH", steam_root)
+            .env("SteamAppId", AC_STEAM_APP_ID)
+            .env("SteamGameId", AC_STEAM_APP_ID)
+            .spawn();
+    }
+    // Fallback: let the running Steam client launch AC (picks up `race.ini` from the prefix).
+    Command::new("steam")
+        .args(["-applaunch", AC_STEAM_APP_ID])
+        .spawn()
+}
+
+#[cfg(not(windows))]
+fn find_proton_binary(steamapps: &Path) -> Option<PathBuf> {
+    let common = steamapps.join("common");
+    for name in [
+        "Proton - Experimental",
+        "Proton 9.0",
+        "Proton 9.0 (Beta)",
+        "Proton 8.0",
+    ] {
+        let bin = common.join(name).join("proton");
+        if bin.is_file() {
+            return Some(bin);
+        }
+    }
+    // Check user-installed GE-Proton / compatibility tools.
+    if let Some(home) = std::env::var_os("HOME").map(PathBuf::from) {
+        let compat_d = home.join(".steam/root/compatibilitytools.d");
+        if let Ok(entries) = fs::read_dir(compat_d) {
+            for entry in entries.flatten() {
+                let bin = entry.path().join("proton");
+                if bin.is_file() {
+                    return Some(bin);
+                }
+            }
+        }
+    }
+    None
 }
 
 impl RunningGame {

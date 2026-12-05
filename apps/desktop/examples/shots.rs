@@ -349,7 +349,7 @@ impl ShotApp {
         Self {
             ui,
             world,
-            thumbs: ThumbCache::new(ctx.clone()),
+            thumbs: ThumbCache::with_disk_cache(ctx.clone(), None),
             scenarios,
             scenario: 0,
             step: 0,
@@ -626,6 +626,10 @@ impl eframe::App for ShotApp {
             favorite_servers: &w.user.favorite_servers,
             server_details: None,
             server_details_loading: false,
+            best_laps: &std::collections::HashMap::new(),
+            evo_mods_dir: None,
+            evo_mods: &[],
+            evo_error: None,
         };
         // Actions (launch, favourites, …) are ignored: shots never touch the game or state.
         let _ = self

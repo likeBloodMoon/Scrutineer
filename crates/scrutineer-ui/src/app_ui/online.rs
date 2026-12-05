@@ -24,12 +24,21 @@ pub enum OnlineTab {
     Favourites,
 }
 
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub enum OnlineSort {
+    #[default]
+    Players,
+    Ping,
+    Name,
+}
+
 #[derive(PartialEq, Eq)]
 struct OnlineCacheKey {
     online_generation: u64,
     data_generation: u64,
     state_generation: u64,
     tab: OnlineTab,
+    sort: OnlineSort,
     query: String,
     hide_empty: bool,
     hide_full: bool,
@@ -40,6 +49,7 @@ struct OnlineCacheKey {
 #[derive(Default)]
 pub struct OnlineUiState {
     pub tab: OnlineTab,
+    pub sort: OnlineSort,
     pub query: String,
     pub hide_empty: bool,
     pub hide_full: bool,
@@ -49,6 +59,7 @@ pub struct OnlineUiState {
     pub selected_key: Option<String>,
     pub last_inspected_key: Option<String>,
     pub selected_car_id: Option<String>,
+    pub selected_skin_id: Option<String>,
     pub password_input: String,
     pub show_all_cars: bool,
     pub show_all_players: bool,
@@ -151,6 +162,16 @@ impl ScrutineerUi {
             if filter_chip(ui, p, "Have all content", self.online_ui.ready_only).clicked() {
                 self.online_ui.ready_only = !self.online_ui.ready_only;
             }
+            ui.separator();
+            for (s, lbl) in [
+                (OnlineSort::Players, "Players"),
+                (OnlineSort::Ping, "Lowest ping"),
+                (OnlineSort::Name, "Name"),
+            ] {
+                if filter_chip(ui, p, lbl, self.online_ui.sort == s).clicked() {
+                    self.online_ui.sort = s;
+                }
+            }
         });
 
         if let Some(notice) = snap.online_notice {
@@ -188,6 +209,7 @@ impl ScrutineerUi {
             data_generation: snap.data_generation,
             state_generation: snap.state_generation,
             tab: self.online_ui.tab,
+            sort: self.online_ui.sort,
             query: self.online_ui.query.clone(),
             hide_empty: self.online_ui.hide_empty,
             hide_full: self.online_ui.hide_full,
@@ -240,6 +262,36 @@ impl ScrutineerUi {
                     continue;
                 }
                 self.online_ui.filtered_rows.push((idx, missing_n));
+            }
+            match desired_key.sort {
+                OnlineSort::Players => {
+                    self.online_ui.filtered_rows.sort_unstable_by(|a, b| {
+                        let sa = &snap.online_servers[a.0];
+                        let sb = &snap.online_servers[b.0];
+                        sb.clients
+                            .cmp(&sa.clients)
+                            .then_with(|| sa.name.cmp(&sb.name))
+                    });
+                }
+                OnlineSort::Ping => {
+                    self.online_ui.filtered_rows.sort_unstable_by(|a, b| {
+                        let sa = &snap.online_servers[a.0];
+                        let sb = &snap.online_servers[b.0];
+                        sa.ping_ms
+                            .unwrap_or(u32::MAX)
+                            .cmp(&sb.ping_ms.unwrap_or(u32::MAX))
+                            .then_with(|| sb.clients.cmp(&sa.clients))
+                    });
+                }
+                OnlineSort::Name => {
+                    self.online_ui.filtered_rows.sort_unstable_by(|a, b| {
+                        let sa = &snap.online_servers[a.0];
+                        let sb = &snap.online_servers[b.0];
+                        sa.name
+                            .to_ascii_lowercase()
+                            .cmp(&sb.name.to_ascii_lowercase())
+                    });
+                }
             }
             self.online_ui.cache_key = Some(desired_key);
         }
@@ -738,12 +790,47 @@ impl ScrutineerUi {
         } else if let Some(car_id) = self.online_ui.selected_car_id.clone() {
             let selected_has_slot = has_free(&car_id);
             let game_running = matches!(snap.drive_status, DriveStatus::Running);
+            let skins = snap
+                .cars
+                .iter()
+                .find(|c| c.id == car_id)
+                .map(|c| c.skins.as_slice())
+                .unwrap_or(&[]);
+            if self
+                .online_ui
+                .selected_skin_id
+                .as_deref()
+                .is_none_or(|sid| !skins.iter().any(|s| s.id == sid))
+            {
+                self.online_ui.selected_skin_id = skins.first().map(|s| s.id.clone());
+            }
             ui.horizontal_wrapped(|ui| {
+                if !skins.is_empty() {
+                    let cur_skin_name = self
+                        .online_ui
+                        .selected_skin_id
+                        .as_deref()
+                        .and_then(|sid| skins.iter().find(|s| s.id == sid))
+                        .map(|s| s.name.as_str())
+                        .unwrap_or("Default skin");
+                    egui::ComboBox::from_id_salt("online_skin_pick")
+                        .width(160.0)
+                        .selected_text(cur_skin_name)
+                        .show_ui(ui, |ui| {
+                            for sk in skins {
+                                let selected = self.online_ui.selected_skin_id.as_deref()
+                                    == Some(sk.id.as_str());
+                                if ui.selectable_label(selected, &sk.name).clicked() {
+                                    self.online_ui.selected_skin_id = Some(sk.id.clone());
+                                }
+                            }
+                        });
+                }
                 if srv.password {
                     ui.add(
                         egui::TextEdit::singleline(&mut self.online_ui.password_input)
                             .password(true)
-                            .desired_width(150.0)
+                            .desired_width(140.0)
                             .hint_text("Server password"),
                     );
                 }
@@ -767,6 +854,7 @@ impl ScrutineerUi {
                     actions.push(UiAction::JoinServer {
                         server: Box::new(srv.clone()),
                         car_id,
+                        skin_id: self.online_ui.selected_skin_id.clone().unwrap_or_default(),
                         password: self.online_ui.password_input.clone(),
                     });
                 }

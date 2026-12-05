@@ -11,6 +11,7 @@ pub enum ModKind {
     Car,
     Track,
     App,
+    Skin,
 }
 
 impl ModKind {
@@ -19,6 +20,7 @@ impl ModKind {
             Self::Car => "Car",
             Self::Track => "Track",
             Self::App => "App",
+            Self::Skin => "Skin",
         }
     }
 }
@@ -27,6 +29,8 @@ impl ModKind {
 pub struct DetectedMod {
     pub kind: ModKind,
     pub id: String,
+    /// For `ModKind::Skin`, the parent car folder ID under `content/cars/<car_id>/skins/<id>`.
+    pub parent_car: Option<String>,
     /// Normalized forward-slash prefix inside the archive mapping to the mod folder root.
     pub archive_prefix: String,
     pub unpacked_bytes: u64,
@@ -116,6 +120,7 @@ pub fn inspect_archive(archive_path: &Path, paths: &AcPaths) -> Result<ArchivePr
                 .or_insert(DetectedMod {
                     kind: ModKind::Car,
                     id,
+                    parent_car: None,
                     archive_prefix: prefix,
                     unpacked_bytes: 0,
                     already_installed,
@@ -151,6 +156,7 @@ pub fn inspect_archive(archive_path: &Path, paths: &AcPaths) -> Result<ArchivePr
                     .or_insert(DetectedMod {
                         kind: ModKind::Track,
                         id,
+                        parent_car: None,
                         archive_prefix: prefix,
                         unpacked_bytes: 0,
                         already_installed,
@@ -177,6 +183,41 @@ pub fn inspect_archive(archive_path: &Path, paths: &AcPaths) -> Result<ArchivePr
                 .or_insert(DetectedMod {
                     kind: ModKind::App,
                     id,
+                    parent_car: None,
+                    archive_prefix: prefix,
+                    unpacked_bytes: 0,
+                    already_installed,
+                    selected: !already_installed,
+                });
+            continue;
+        }
+
+        // Standalone skin pack: <prefix>/<car_id>/skins/<skin_id>/ui_skin.json
+        if parts.len() >= 4
+            && parts
+                .last()
+                .is_some_and(|p| p.eq_ignore_ascii_case("ui_skin.json"))
+            && parts[parts.len() - 3].eq_ignore_ascii_case("skins")
+        {
+            let car_id = parts[parts.len() - 4].to_string();
+            let skin_id = parts[parts.len() - 2].to_string();
+            if validate_id(&car_id).is_err() || validate_id(&skin_id).is_err() {
+                continue;
+            }
+            let prefix = parts[..parts.len() - 1].join("/");
+            let already_installed = paths
+                .cars_dir()
+                .join(&car_id)
+                .join("skins")
+                .join(&skin_id)
+                .is_dir();
+            let key_id = format!("{car_id}/{skin_id}");
+            detected
+                .entry((ModKind::Skin, key_id))
+                .or_insert(DetectedMod {
+                    kind: ModKind::Skin,
+                    id: skin_id,
+                    parent_car: Some(car_id),
                     archive_prefix: prefix,
                     unpacked_bytes: 0,
                     already_installed,
@@ -184,6 +225,19 @@ pub fn inspect_archive(archive_path: &Path, paths: &AcPaths) -> Result<ArchivePr
                 });
         }
     }
+
+    // Drop standalone skin entries whose parent car is already being installed as a full car mod.
+    let car_ids: std::collections::HashSet<String> = detected
+        .keys()
+        .filter(|(k, _)| *k == ModKind::Car)
+        .map(|(_, id)| id.clone())
+        .collect();
+    detected.retain(|(k, _), v| {
+        !(*k == ModKind::Skin
+            && v.parent_car
+                .as_ref()
+                .is_some_and(|cid| car_ids.contains(cid)))
+    });
 
     // Sum unpacked bytes per detected mod (case-insensitive prefix match for hand-repacked zips).
     let mut items: Vec<DetectedMod> = detected.into_values().collect();
@@ -228,7 +282,16 @@ pub fn install_preview(
     let mut final_dests: Vec<(PathBuf, PathBuf)> = Vec::new();
     for item in preview.items.iter().filter(|i| i.selected) {
         validate_id(&item.id)?;
-        let parent = active_dir(paths, item.kind);
+        let parent = if item.kind == ModKind::Skin {
+            let car_id = item
+                .parent_car
+                .as_deref()
+                .ok_or_else(|| format!("Skin '{}' is missing its parent car ID.", item.id))?;
+            validate_id(car_id)?;
+            paths.cars_dir().join(car_id).join("skins")
+        } else {
+            active_dir(paths, item.kind)
+        };
         let final_dst = parent.join(&item.id);
         let staging_dst = parent.join(format!("{}.scrutineer-staging", item.id));
         targets.push((
@@ -298,7 +361,7 @@ pub fn install_preview(
 
     let newly_installed: Vec<(ModKind, String)> = targets
         .iter()
-        .filter(|(_, _, _, _, existed)| !*existed)
+        .filter(|(_, _, kind, _, existed)| !*existed && *kind != ModKind::Skin)
         .map(|(_, _, kind, id, _)| (*kind, id.clone()))
         .collect();
 
@@ -404,6 +467,7 @@ fn active_dir(paths: &AcPaths, kind: ModKind) -> PathBuf {
         ModKind::Car => paths.cars_dir(),
         ModKind::Track => paths.tracks_dir(),
         ModKind::App => paths.install_dir.join("apps").join("python"),
+        ModKind::Skin => paths.cars_dir(),
     }
 }
 
@@ -412,6 +476,7 @@ fn disabled_dir(paths: &AcPaths, kind: ModKind) -> PathBuf {
         ModKind::Car => paths.install_dir.join("content").join("cars_disabled"),
         ModKind::Track => paths.install_dir.join("content").join("tracks_disabled"),
         ModKind::App => paths.install_dir.join("apps").join("python_disabled"),
+        ModKind::Skin => paths.install_dir.join("content").join("skins_disabled"),
     }
 }
 
@@ -771,6 +836,29 @@ mod tests {
         install_preview(&p7, &paths).unwrap();
         assert!(
             root.join("content/cars/sevenz_gt3/ui/ui_car.json")
+                .is_file()
+        );
+
+        // Standalone skin-pack zip
+        let skin_zip = root.join("livery.zip");
+        {
+            let f = File::create(&skin_zip).unwrap();
+            let mut w = zip::ZipWriter::new(f);
+            w.start_file(
+                "content/cars/sevenz_gt3/skins/99_racing/ui_skin.json",
+                SimpleFileOptions::default(),
+            )
+            .unwrap();
+            w.write_all(br##"{"skinname":"#99 Racing"}"##).unwrap();
+            w.finish().unwrap();
+        }
+        let ps = inspect_archive(&skin_zip, &paths).unwrap();
+        assert_eq!(ps.items.len(), 1);
+        assert_eq!(ps.items[0].kind, ModKind::Skin);
+        assert_eq!(ps.items[0].parent_car.as_deref(), Some("sevenz_gt3"));
+        install_preview(&ps, &paths).unwrap();
+        assert!(
+            root.join("content/cars/sevenz_gt3/skins/99_racing/ui_skin.json")
                 .is_file()
         );
 

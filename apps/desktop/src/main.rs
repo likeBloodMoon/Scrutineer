@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod laps;
 mod state;
 mod thumbs;
 mod watcher;
@@ -11,6 +12,7 @@ use std::time::{Duration, Instant};
 
 use eframe::egui;
 use scrutineer_content::{Car, ScanReport, Track, scan_library, scan_library_cached};
+use scrutineer_evo::EvoMod;
 use scrutineer_install::{ArchivePreview, DisabledMod, ModKind, UndoOp};
 use scrutineer_launch::{DriveOutcome, DriveRequest, LaunchError, OnlineJoinRequest};
 use scrutineer_online::{OnlineFetchResult, ServerInfo, ServerLiveDetails};
@@ -19,8 +21,10 @@ use scrutineer_ui::{
     DriveStatus, Preferences, ScrutineerUi, ThemeMode, UiAction, UiSnapshot, install_fonts,
 };
 
+use crate::laps::{BestLapMap, LapStore};
 use crate::state::{
-    SavedSmartList, UserState, cache_db_path, online_cache_path, open_in_file_manager,
+    SavedSmartList, UserState, cache_db_path, laps_db_path, online_cache_path,
+    open_in_file_manager, thumb_cache_dir,
 };
 use crate::thumbs::ThumbCache;
 use crate::watcher::LibraryWatcher;
@@ -93,6 +97,10 @@ struct DesktopApp {
     applied_zoom: Option<f32>,
     drive_status: DriveStatus,
     drive_rx: Option<Receiver<DriveOutcome>>,
+    /// `(car_id, track_id, layout_id)` of the currently running session for PB recording.
+    active_session: Option<(String, String, String)>,
+    lap_store: Option<LapStore>,
+    best_laps: BestLapMap,
     /// Installed weather presets (`content/weather`).
     weathers: Vec<scrutineer_launch::WeatherPreset>,
     features: scrutineer_launch::GameFeatures,
@@ -119,6 +127,11 @@ struct DesktopApp {
     server_details: Option<ServerLiveDetails>,
     server_details_loading: bool,
     details_rx: Option<Receiver<ServerLiveDetails>>,
+    /// Phase 6: AC EVO `.kspkg` car mods state.
+    evo_mods_dir: Option<PathBuf>,
+    evo_build_mtime: Option<u64>,
+    evo_mods: Vec<EvoMod>,
+    evo_error: Option<String>,
 }
 
 impl DesktopApp {
@@ -139,6 +152,18 @@ impl DesktopApp {
             .map(scrutineer_install::list_disabled_mods)
             .unwrap_or_default();
 
+        let lap_store = laps_db_path().and_then(|p| LapStore::open(&p).ok());
+        let best_laps = lap_store
+            .as_ref()
+            .map(LapStore::load_all)
+            .unwrap_or_default();
+        let evo_mods_dir = scrutineer_evo::detect_evo_mods_dir();
+        let evo_build_mtime = scrutineer_evo::detect_evo_build_mtime();
+        let evo_mods = evo_mods_dir
+            .as_deref()
+            .map(|d| scrutineer_evo::scan_evo_mods(d, evo_build_mtime))
+            .unwrap_or_default();
+
         let (online_tx, online_rx) = mpsc::channel();
         let mut app = Self {
             user_state,
@@ -151,13 +176,16 @@ impl DesktopApp {
             cars: Vec::new(),
             tracks: Vec::new(),
             warnings: Vec::new(),
-            thumbs: ThumbCache::new(ctx.clone()),
+            thumbs: ThumbCache::with_disk_cache(ctx.clone(), thumb_cache_dir()),
             ui: ScrutineerUi::new(),
             data_generation: 0,
             state_generation: 0,
             applied_zoom: None,
             drive_status: DriveStatus::Idle,
             drive_rx: None,
+            active_session: None,
+            lap_store,
+            best_laps,
             weathers: Vec::new(),
             features: scrutineer_launch::GameFeatures::default(),
             driver: ("Player".into(), String::new()),
@@ -179,6 +207,10 @@ impl DesktopApp {
             server_details: None,
             server_details_loading: false,
             details_rx: None,
+            evo_mods_dir,
+            evo_build_mtime,
+            evo_mods,
+            evo_error: None,
         };
         app.refresh_game_info();
         let prefs = app.saved_preferences();
@@ -211,16 +243,9 @@ impl DesktopApp {
         }
     }
 
-    /// Validate, write `race.ini`, start `acs.exe`, and wait for it on a background thread.
+    /// Validate, write `race.ini`, start `acs.exe` (or Proton on Linux), and wait off-thread.
     fn start_drive(&mut self, ctx: &egui::Context, req: DriveRequest) {
         if self.drive_rx.is_some() {
-            return;
-        }
-        if !cfg!(windows) {
-            self.drive_status = DriveStatus::Failed {
-                key: "drive-err-unsupported",
-                detail: None,
-            };
             return;
         }
         let (Some(paths), Some(docs)) = (self.paths.clone(), self.docs_dir.clone()) else {
@@ -247,6 +272,11 @@ impl DesktopApp {
                 });
                 self.drive_rx = Some(rx);
                 self.drive_status = DriveStatus::Running;
+                self.active_session = Some((
+                    req.car_id.clone(),
+                    req.track_id.clone(),
+                    req.layout_id.clone().unwrap_or_default(),
+                ));
                 remember_recent(&mut self.user_state.recent_cars, &req.car_id);
                 remember_recent(&mut self.user_state.recent_tracks, &req.track_id);
                 self.user_state.last_drive = Some(req);
@@ -270,17 +300,10 @@ impl DesktopApp {
         ctx: &egui::Context,
         server: ServerInfo,
         car_id: String,
+        skin_id: String,
         password: String,
     ) {
         if self.drive_rx.is_some() {
-            return;
-        }
-        if !cfg!(windows) {
-            self.drive_status = DriveStatus::Failed {
-                key: "drive-err-unsupported",
-                detail: None,
-            };
-            self.online_notice = Some("Launching AC is only supported on Windows.".into());
             return;
         }
         let (Some(paths), Some(docs)) = (self.paths.clone(), self.docs_dir.clone()) else {
@@ -292,13 +315,16 @@ impl DesktopApp {
             self.online_notice = Some("Steam must be running before joining a server.".into());
             return;
         }
-        let skin_id = self
-            .cars
-            .iter()
-            .find(|c| c.id == car_id)
-            .and_then(|c| c.skins.first())
-            .map(|s| s.id.clone())
-            .unwrap_or_default();
+        let skin_id = if !skin_id.is_empty() {
+            skin_id
+        } else {
+            self.cars
+                .iter()
+                .find(|c| c.id == car_id)
+                .and_then(|c| c.skins.first())
+                .map(|s| s.id.clone())
+                .unwrap_or_default()
+        };
         if self.steam_id.is_none() {
             self.steam_id = scrutineer_paths::detect_steam_id();
         }
@@ -536,10 +562,25 @@ impl DesktopApp {
         };
         match rx.try_recv() {
             Ok(outcome) => {
+                if let (Some(best_ms), Some((car_id, track_id, layout_id))) =
+                    (outcome.best_lap_ms, self.active_session.take())
+                    && let Some(store) = &self.lap_store
+                    && store.record(
+                        &car_id,
+                        &track_id,
+                        &layout_id,
+                        best_ms,
+                        outcome.laps_completed,
+                    )
+                {
+                    self.best_laps
+                        .insert((car_id, track_id, layout_id), best_ms);
+                }
                 self.drive_status = DriveStatus::Finished(outcome);
                 self.drive_rx = None;
             }
             Err(TryRecvError::Disconnected) => {
+                self.active_session = None;
                 self.drive_status = DriveStatus::Finished(DriveOutcome::default());
                 self.drive_rx = None;
             }
@@ -579,6 +620,7 @@ impl DesktopApp {
                 .unwrap_or(defaults.theme_mode),
             ui_scale: s.ui_scale.unwrap_or(defaults.ui_scale),
             reduce_motion: s.reduce_motion,
+            gamepad_enabled: s.gamepad_enabled,
         }
     }
 
@@ -665,6 +707,7 @@ impl DesktopApp {
                     self.user_state.theme = Some(prefs.theme_mode.code().to_string());
                     self.user_state.ui_scale = Some(prefs.ui_scale);
                     self.user_state.reduce_motion = prefs.reduce_motion;
+                    self.user_state.gamepad_enabled = prefs.gamepad_enabled;
                     self.user_state.save();
                 }
                 UiAction::StartDrive(req) => self.start_drive(ctx, *req),
@@ -800,8 +843,9 @@ impl DesktopApp {
                 UiAction::JoinServer {
                     server,
                     car_id,
+                    skin_id,
                     password,
-                } => self.start_online_join(ctx, *server, car_id, password),
+                } => self.start_online_join(ctx, *server, car_id, skin_id, password),
                 UiAction::InspectServer { ip, cport } => {
                     let (tx, rx) = mpsc::channel();
                     let ctx_clone = ctx.clone();
@@ -812,6 +856,60 @@ impl DesktopApp {
                         let _ = tx.send(details);
                         ctx_clone.request_repaint();
                     });
+                }
+                UiAction::ClearCaches => {
+                    self.thumbs.clear_disk_cache();
+                    if let Some(db) = cache_db_path() {
+                        let _ = std::fs::remove_file(&db);
+                        let _ = std::fs::remove_file(db.with_extension("sqlite-wal"));
+                        let _ = std::fs::remove_file(db.with_extension("sqlite-shm"));
+                    }
+                    if let Some(oc) = online_cache_path() {
+                        let _ = std::fs::remove_file(oc);
+                    }
+                    self.online_servers.clear();
+                    self.online_fetched_once = false;
+                    self.online_generation += 1;
+                    self.start_scan(ctx);
+                }
+                UiAction::InstallEvoKspkg(path) => {
+                    let Some(dir) = self.evo_mods_dir.as_deref() else {
+                        self.evo_error =
+                            Some("Assetto Corsa EVO folder (Saved Games/ACE) not found.".into());
+                        continue;
+                    };
+                    match scrutineer_evo::install_kspkg(&path, dir) {
+                        Ok(_) => {
+                            self.evo_error = None;
+                            self.evo_mods =
+                                scrutineer_evo::scan_evo_mods(dir, self.evo_build_mtime);
+                        }
+                        Err(e) => self.evo_error = Some(e),
+                    }
+                }
+                UiAction::SetEvoModEnabled { file_name, enabled } => {
+                    if let Some(dir) = self.evo_mods_dir.as_deref() {
+                        match scrutineer_evo::set_evo_mod_enabled(dir, &file_name, enabled) {
+                            Ok(()) => {
+                                self.evo_error = None;
+                                self.evo_mods =
+                                    scrutineer_evo::scan_evo_mods(dir, self.evo_build_mtime);
+                            }
+                            Err(e) => self.evo_error = Some(e),
+                        }
+                    }
+                }
+                UiAction::DeleteDisabledEvoMod(file_name) => {
+                    if let Some(dir) = self.evo_mods_dir.as_deref() {
+                        match scrutineer_evo::delete_disabled_evo_mod(dir, &file_name) {
+                            Ok(()) => {
+                                self.evo_error = None;
+                                self.evo_mods =
+                                    scrutineer_evo::scan_evo_mods(dir, self.evo_build_mtime);
+                            }
+                            Err(e) => self.evo_error = Some(e),
+                        }
+                    }
                 }
             }
         }
@@ -915,6 +1013,10 @@ impl eframe::App for DesktopApp {
             favorite_servers: &self.user_state.favorite_servers,
             server_details: self.server_details.as_ref(),
             server_details_loading: self.server_details_loading,
+            best_laps: &self.best_laps,
+            evo_mods_dir: self.evo_mods_dir.as_deref(),
+            evo_mods: &self.evo_mods,
+            evo_error: self.evo_error.as_deref(),
         };
 
         let actions = self
