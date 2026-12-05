@@ -534,28 +534,37 @@ impl ScrutineerUi {
         .filter(|(_, v)| !v.is_empty())
         .collect();
 
-        egui::Grid::new("online_server_stats")
-            .num_columns(2)
-            .spacing(Vec2::new(Spacing::LG, Spacing::XS))
-            .show(ui, |ui| {
-                for pair in stats.chunks(2) {
-                    for (label, val) in pair {
-                        ui.vertical(|ui| {
-                            ui.label(
-                                RichText::new(*label)
-                                    .font(TypeScale::caption())
-                                    .color(p.text_muted),
-                            );
-                            ui.label(
-                                RichText::new(val)
-                                    .font(FontId::new(TypeScale::BODY, semibold_family()))
-                                    .color(p.text_primary),
-                            );
+        let gap = Spacing::SM;
+        let col_w = ((ui.available_width() - gap) / 2.0).max(140.0);
+        for pair in stats.chunks(2) {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = gap;
+                for (label, val) in pair {
+                    egui::Frame::NONE
+                        .fill(p.bg_canvas)
+                        .stroke(Stroke::new(1.0, p.border_subtle))
+                        .corner_radius(CornerRadius::same(Radius::MD))
+                        .inner_margin(Margin::symmetric(12, 8))
+                        .show(ui, |ui| {
+                            ui.set_width(col_w - 24.0);
+                            ui.vertical(|ui| {
+                                ui.label(
+                                    RichText::new(*label)
+                                        .font(TypeScale::caption())
+                                        .color(p.text_muted),
+                                );
+                                ui.add_space(2.0);
+                                ui.label(
+                                    RichText::new(val)
+                                        .font(FontId::new(TypeScale::BODY, semibold_family()))
+                                        .color(p.text_primary),
+                                );
+                            });
                         });
-                    }
-                    ui.end_row();
                 }
             });
+            ui.add_space(gap);
+        }
 
         // 5. Join bar (when ready) or Missing Content callout
         ui.add_space(Spacing::MD);
