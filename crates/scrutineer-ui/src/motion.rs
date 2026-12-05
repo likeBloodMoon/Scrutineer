@@ -318,17 +318,27 @@ mod tests {
         let id = Id::new("pill");
         let cell = Rect::from_min_size(egui::pos2(0.0, 0.0), Vec2::new(100.0, 40.0));
         let mut r = Rect::NOTHING;
-        frame(&ctx, 0.0, |c| r = glide_rect_in(c, id, cell, egui::Pos2::ZERO, 1.0));
+        frame(&ctx, 0.0, |c| {
+            r = glide_rect_in(c, id, cell, egui::Pos2::ZERO, 1.0)
+        });
         assert_eq!(r, cell);
         // Scrolled by 250 points: the pill moves with its row at once.
         let scroll = Vec2::new(0.0, -250.0);
         frame(&ctx, 0.1, |c| {
-            r = glide_rect_in(c, id, cell.translate(scroll), egui::Pos2::ZERO + scroll, 1.0)
+            r = glide_rect_in(
+                c,
+                id,
+                cell.translate(scroll),
+                egui::Pos2::ZERO + scroll,
+                1.0,
+            )
         });
         assert_eq!(r, cell.translate(scroll));
         // Selecting the next cell in the row does animate.
         let next = cell.translate(Vec2::new(110.0, 0.0) + scroll);
-        frame(&ctx, 0.2, |c| r = glide_rect_in(c, id, next, egui::Pos2::ZERO + scroll, 1.0));
+        frame(&ctx, 0.2, |c| {
+            r = glide_rect_in(c, id, next, egui::Pos2::ZERO + scroll, 1.0)
+        });
         assert_eq!(r, cell.translate(scroll), "starts where it was");
     }
 

@@ -101,7 +101,7 @@ All UI code lives in `scrutineer-ui` and receives state from `scrutineer-core` v
 
 ---
 
-### 3.2 Drive (Home & Quick Drive Builder) — *Draft*
+### 3.2 Drive (Home & Quick Drive Builder)
 **Principle:** **1 click** to Drive Again; **≤ 3 clicks** for a new Quick Drive.
 
 - **Layout at 1280×800:**
@@ -275,5 +275,5 @@ All UI code lives in `scrutineer-ui` and receives state from `scrutineer-core` v
 Screens marked **Draft** above depend on technical details that have not been verified against the game or upstream source yet:
 
 1. **Kunos lobby list fields (Online Server Browser — Section 3.5):** The columns and missing-content check assume the Kunos lobby endpoint returns per-server car IDs, track/layout IDs, player/slot counts, and password flags. Exact endpoint URLs, field names, and download-link availability must be confirmed from Content Manager's source (`gro-ove/actools`) before Phase 4 implementation.
-2. **Race launch mechanism (Drive Again & Quick Drive — Section 3.2):** The 1-click Drive Again and ≤ 3-click Quick Drive flows assume Scrutineer writes race configuration files (`Documents/Assetto Corsa/cfg/*.ini`) and spawns the game binary directly on Windows and via Proton/Steam on Linux. Exact INI files, launch arguments, and Proton invocation behaviour must be confirmed in Phase 2 before locking the Drive UI.
+2. **Race launch mechanism (Drive Again & Quick Drive — Section 3.2):** *Verified on Windows in Phase 2 (`scrutineer-launch` golden `race.ini` tests + real-game smoke test with CSP/Pure conditions). Linux/Proton direct launch remains to be verified on Linux/Steam Deck.*
 
