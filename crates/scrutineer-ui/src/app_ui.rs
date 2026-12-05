@@ -23,13 +23,17 @@ use crate::filters::{
 use crate::fonts::semibold_family;
 use crate::gamepad::{GamepadInput, NavAction};
 use crate::theme::{Motion, Palette, Radius, Spacing, ThemeMode, TypeScale, apply_theme};
+use scrutineer_install::{ArchivePreview, DisabledMod, ModKind};
 use scrutineer_launch::{DriveOutcome, DriveRequest, GameFeatures, WeatherPreset};
+use scrutineer_online::ServerInfo;
 
 mod chrome;
 mod detail;
 mod drive;
 mod first_run;
 mod library;
+mod mods;
+mod online;
 mod settings;
 
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
@@ -126,6 +130,39 @@ pub enum UiAction {
     SetPreferences(Preferences),
     /// Write `race.ini` and start Assetto Corsa with this session.
     StartDrive(Box<DriveRequest>),
+    /// Inspect a dropped `.zip` / `.7z` archive in the background.
+    DropArchive(PathBuf),
+    /// Toggle whether an item in the pending archive preview is selected for install.
+    ToggleArchiveItem(usize),
+    /// Extract the selected items from the pending archive.
+    InstallPendingArchive,
+    /// Clear the pending archive preview without extracting.
+    DismissArchivePreview,
+    /// Move a car/track/app between active and disabled folders.
+    SetModEnabled {
+        kind: ModKind,
+        id: String,
+        enabled: bool,
+    },
+    /// Permanently delete a disabled mod folder.
+    DeleteDisabledMod {
+        kind: ModKind,
+        id: String,
+    },
+    /// Undo the last disable/enable/install action shown in the toast.
+    UndoLastToast,
+    /// Refresh the Kunos online lobby list (or cache) and probe pings.
+    RefreshOnline,
+    /// Query a server directly by `ip:http_port`.
+    ProbeDirectServer(String),
+    /// Star / unstar an online server by `ip:port` key.
+    ToggleFavoriteServer(String),
+    /// Join an online server via `[REMOTE]` in `race.ini`.
+    JoinServer {
+        server: Box<ServerInfo>,
+        car_id: String,
+        password: String,
+    },
 }
 
 /// State of the Quick Drive game process, owned by the host.
@@ -197,6 +234,21 @@ pub struct UiSnapshot<'a> {
     /// Driver name / nationality to use (from the player's existing `race.ini`).
     pub driver_name: &'a str,
     pub nationality: &'a str,
+    /// Disabled mods in `cars_disabled` / `tracks_disabled` / `apps/python_disabled`.
+    pub disabled_mods: &'a [DisabledMod],
+    /// Archive currently inspected and awaiting user confirmation.
+    pub pending_archive: Option<&'a ArchivePreview>,
+    /// True while inspecting or extracting a mod archive in the background.
+    pub installing: bool,
+    /// Last mod install / disable / delete error, if any.
+    pub install_error: Option<&'a str>,
+    /// Active undoable toast message (e.g. "Disabled Nissan Skyline").
+    pub undo_toast: Option<&'a str>,
+    /// Online servers from the lobby or direct probe.
+    pub online_servers: &'a [ServerInfo],
+    pub online_loading: bool,
+    pub online_notice: Option<&'a str>,
+    pub favorite_servers: &'a HashSet<String>,
 }
 
 /// Pure UI state machine — performs zero disk or network I/O.
@@ -246,6 +298,8 @@ pub struct ScrutineerUi {
     pub drive_form: DriveRequest,
     drive_form_seeded: bool,
     drive_ui: drive::DriveUiState,
+    mods_ui: mods::ModsUiState,
+    online_ui: online::OnlineUiState,
 
     pub selected_car: Option<usize>,
     pub selected_skin: usize,
@@ -320,6 +374,8 @@ impl ScrutineerUi {
             drive_form: DriveRequest::default(),
             drive_form_seeded: false,
             drive_ui: drive::DriveUiState::default(),
+            mods_ui: mods::ModsUiState::default(),
+            online_ui: online::OnlineUiState::default(),
             selected_car: None,
             selected_skin: 0,
             show_all_skins: false,
@@ -715,52 +771,44 @@ impl ScrutineerUi {
                     ui
                 };
                 match self.section {
-                Section::Library => {
-                    self.show_library(ui, &p, motion, search_id, snap, &mut get_thumb, &mut actions)
-                }
-                Section::Settings => self.show_settings(ui, ctx, &p, snap, &mut actions),
-                Section::Drive => {
-                    self.last_visible_items = 0;
-                    self.show_drive(ui, &p, motion, snap, &mut get_thumb, &mut actions);
-                }
-                Section::Online => {
-                    self.last_visible_items = 0;
-                    let _ = empty_state(
+                    Section::Library => self.show_library(
                         ui,
                         &p,
-                        "Online Server Browser — Phase 4",
-                        "Server listing, favourites, and missing-content checks will be added in Phase 4.",
-                        None,
-                    );
-                }
-                Section::Mods => {
-                    self.last_visible_items = 0;
-                    let _ = empty_state(
-                        ui,
-                        &p,
-                        "Mod Installer & Manager — Phase 3",
-                        "Drag-and-drop zip/7z installs, conflict previews, and Undo-backed disabling will arrive in Phase 3.",
-                        None,
-                    );
-                }
-                Section::Evo => {
-                    self.last_visible_items = 0;
-                    callout(
-                        ui,
-                        &p,
-                        StatusKind::Info,
-                        "EVO Car Mods Only",
-                        txt("evo-track-scope-notice"),
-                    );
-                    ui.add_space(Spacing::MD);
-                    let _ = empty_state(
-                        ui,
-                        &p,
-                        "Assetto Corsa EVO — Phase 6",
-                        "Manage .kspkg car mods from Saved Games/ACE/mods once Phase 6 begins.",
-                        None,
-                    );
-                }
+                        motion,
+                        search_id,
+                        snap,
+                        &mut get_thumb,
+                        &mut actions,
+                    ),
+                    Section::Settings => self.show_settings(ui, ctx, &p, snap, &mut actions),
+                    Section::Drive => {
+                        self.last_visible_items = 0;
+                        self.show_drive(ui, &p, motion, snap, &mut get_thumb, &mut actions);
+                    }
+                    Section::Online => {
+                        self.show_online(ui, &p, snap, &mut actions);
+                    }
+                    Section::Mods => {
+                        self.show_mods(ui, &p, snap, &mut actions);
+                    }
+                    Section::Evo => {
+                        self.last_visible_items = 0;
+                        callout(
+                            ui,
+                            &p,
+                            StatusKind::Info,
+                            "EVO Car Mods Only",
+                            txt("evo-track-scope-notice"),
+                        );
+                        ui.add_space(Spacing::MD);
+                        let _ = empty_state(
+                            ui,
+                            &p,
+                            "Assetto Corsa EVO — Phase 6",
+                            "Manage .kspkg car mods from Saved Games/ACE/mods once Phase 6 begins.",
+                            None,
+                        );
+                    }
                 }
             });
 
@@ -790,6 +838,86 @@ impl ScrutineerUi {
         }
 
         self.show_overlays(ctx, &p, snap, &mut actions);
+
+        // Global drag-and-drop archive install (anywhere in the window).
+        let (hovered_files, dropped_files) = ctx.input(|i| {
+            let hovered = !i.raw.hovered_files.is_empty();
+            let dropped: Vec<PathBuf> = i
+                .raw
+                .dropped_files
+                .iter()
+                .filter_map(|f| f.path.clone())
+                .collect();
+            (hovered, dropped)
+        });
+        if hovered_files {
+            let screen = ctx.screen_rect();
+            egui::Area::new(Id::new("scrutineer_drop_overlay"))
+                .order(egui::Order::Foreground)
+                .fixed_pos(Pos2::new(screen.center().x - 220.0, screen.top() + 28.0))
+                .show(ctx, |ui| {
+                    egui::Frame::NONE
+                        .fill(p.bg_elevated)
+                        .stroke(Stroke::new(2.0, p.focus_ring))
+                        .corner_radius(CornerRadius::same(Radius::LG))
+                        .inner_margin(Margin::symmetric(24, 14))
+                        .show(ui, |ui| {
+                            ui.label(
+                                RichText::new("Drop .zip or .7z archive to inspect & install")
+                                    .font(FontId::new(TypeScale::SUBHEAD, semibold_family()))
+                                    .color(p.text_primary),
+                            );
+                        });
+                });
+        }
+        if let Some(path) = dropped_files.into_iter().next() {
+            self.section = Section::Mods;
+            self.mods_ui.tab = mods::ModsTab::Queue;
+            actions.push(UiAction::DropArchive(path));
+        }
+
+        // Undo toast (bottom-right) + Ctrl+Z when not editing text.
+        if let Some(msg) = snap.undo_toast {
+            if !ctx.wants_keyboard_input()
+                && ctx.input(|i| i.modifiers.command && i.key_pressed(Key::Z))
+            {
+                actions.push(UiAction::UndoLastToast);
+            }
+            let screen = ctx.screen_rect();
+            egui::Area::new(Id::new("scrutineer_undo_toast"))
+                .order(egui::Order::Foreground)
+                .anchor(Align2::RIGHT_BOTTOM, Vec2::new(-20.0, -44.0))
+                .constrain_to(screen)
+                .show(ctx, |ui| {
+                    egui::Frame::NONE
+                        .fill(p.bg_elevated)
+                        .stroke(Stroke::new(1.0, p.border_strong))
+                        .corner_radius(CornerRadius::same(Radius::LG))
+                        .inner_margin(Margin::symmetric(14, 10))
+                        .show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                ui.label(
+                                    RichText::new(msg)
+                                        .font(TypeScale::body())
+                                        .color(p.text_primary),
+                                );
+                                ui.add_space(Spacing::SM);
+                                if button(
+                                    ui,
+                                    &p,
+                                    ButtonVariant::Secondary,
+                                    "Undo (Ctrl+Z)",
+                                    true,
+                                    false,
+                                )
+                                .clicked()
+                                {
+                                    actions.push(UiAction::UndoLastToast);
+                                }
+                            });
+                        });
+                });
+        }
 
         if self.show_debug_hud {
             debug_hud(
@@ -1238,6 +1366,15 @@ mod tests {
                 last_drive: None,
                 driver_name: "Player",
                 nationality: "",
+                disabled_mods: &[],
+                pending_archive: None,
+                installing: false,
+                install_error: None,
+                undo_toast: None,
+                online_servers: &[],
+                online_loading: false,
+                online_notice: None,
+                favorite_servers: &self.favs,
             };
             let mut actions = Vec::new();
             let _ = self.ctx.run(egui::RawInput::default(), |ctx| {

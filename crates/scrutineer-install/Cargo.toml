@@ -1,0 +1,10 @@
+[package]
+name = "scrutineer-install"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+scrutineer-paths = { path = "../scrutineer-paths" }
+sevenz-rust.workspace = true
+zip.workspace = true

@@ -313,6 +313,15 @@ impl eframe::App for ShotApp {
             last_drive: None,
             driver_name: "Player",
             nationality: "",
+            disabled_mods: &[],
+            pending_archive: None,
+            installing: false,
+            install_error: None,
+            undo_toast: None,
+            online_servers: &[],
+            online_loading: false,
+            online_notice: None,
+            favorite_servers: &self.favs,
         };
 
         let _ = self.ui.update(ctx, &snap, |path| {

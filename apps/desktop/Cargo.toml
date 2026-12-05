@@ -7,8 +7,11 @@ license.workspace = true
 [dependencies]
 eframe.workspace = true
 image.workspace = true
+notify.workspace = true
 scrutineer-content = { path = "../../crates/scrutineer-content" }
+scrutineer-install = { path = "../../crates/scrutineer-install" }
 scrutineer-launch = { path = "../../crates/scrutineer-launch" }
+scrutineer-online = { path = "../../crates/scrutineer-online" }
 scrutineer-paths = { path = "../../crates/scrutineer-paths" }
 scrutineer-ui = { path = "../../crates/scrutineer-ui" }
 serde.workspace = true

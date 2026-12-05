@@ -614,6 +614,15 @@ impl eframe::App for ShotApp {
             last_drive: w.user.last_drive.as_ref(),
             driver_name: "Driver",
             nationality: "",
+            disabled_mods: &[],
+            pending_archive: None,
+            installing: false,
+            install_error: None,
+            undo_toast: None,
+            online_servers: &[],
+            online_loading: false,
+            online_notice: None,
+            favorite_servers: &w.user.favorite_servers,
         };
         // Actions (launch, favourites, …) are ignored: shots never touch the game or state.
         let _ = self

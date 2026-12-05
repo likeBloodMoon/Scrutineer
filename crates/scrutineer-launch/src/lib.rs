@@ -359,13 +359,84 @@ pub fn race_out_path(docs_dir: &Path) -> PathBuf {
 
 /// Write `race.ini` atomically (temp file + rename).
 pub fn write_race_ini(docs_dir: &Path, req: &DriveRequest) -> io::Result<()> {
+    write_ini_str(docs_dir, &race_ini(req))
+}
+
+fn write_ini_str(docs_dir: &Path, content: &str) -> io::Result<()> {
     let path = race_ini_path(docs_dir);
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
     }
     let tmp = path.with_extension("ini.scrutineer-tmp");
-    fs::write(&tmp, race_ini(req))?;
+    fs::write(&tmp, content)?;
     fs::rename(&tmp, &path)
+}
+
+/// Everything needed to join a multiplayer server via `[REMOTE]` in `race.ini`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OnlineJoinRequest {
+    pub server_ip: String,
+    pub server_port: u16,
+    pub http_port: u16,
+    pub server_name: String,
+    pub car_id: String,
+    pub skin_id: String,
+    pub password: String,
+    pub driver_name: String,
+    pub nationality: String,
+}
+
+/// Render `race.ini` for joining an online Assetto Corsa server.
+pub fn online_race_ini(req: &OnlineJoinRequest) -> String {
+    let mut s = String::with_capacity(1024);
+    let mut section = |name: &str, kv: &[(&str, String)]| {
+        let _ = writeln!(s, "[{name}]");
+        for (k, v) in kv {
+            let _ = writeln!(s, "{k}={v}");
+        }
+        s.push('\n');
+    };
+
+    section("HEADER", &[("VERSION", "2".into())]);
+    section("BENCHMARK", &[("ACTIVE", "0".into())]);
+    section("REPLAY", &[("ACTIVE", "0".into())]);
+    section("RESTART", &[("ACTIVE", "0".into())]);
+    section(
+        "REMOTE",
+        &[
+            ("ACTIVE", "1".into()),
+            ("SERVER_IP", req.server_ip.clone()),
+            ("SERVER_PORT", req.server_port.to_string()),
+            ("SERVER_HTTP_PORT", req.http_port.to_string()),
+            ("SERVER_NAME", req.server_name.clone()),
+            ("REQUESTED_CAR", req.car_id.clone()),
+            ("PASSWORD", req.password.clone()),
+            ("NAME", req.driver_name.clone()),
+            ("TEAM", String::new()),
+            ("GUID", String::new()),
+        ],
+    );
+    section(
+        "CAR_0",
+        &[
+            ("SETUP", String::new()),
+            ("SKIN", req.skin_id.clone()),
+            ("MODEL", req.car_id.clone()),
+            ("MODEL_CONFIG", String::new()),
+            ("BALLAST", "0".into()),
+            ("RESTRICTOR", "0".into()),
+            ("DRIVER_NAME", req.driver_name.clone()),
+            ("NATIONALITY", req.nationality.clone()),
+            ("NATION_CODE", req.nationality.clone()),
+        ],
+    );
+    section("OPTIONS", &[("USE_MPH", "0".into())]);
+    s
+}
+
+/// Write an online `[REMOTE]` `race.ini` atomically.
+pub fn write_online_race_ini(docs_dir: &Path, req: &OnlineJoinRequest) -> io::Result<()> {
+    write_ini_str(docs_dir, &online_race_ini(req))
 }
 
 /// Driver name and nationality from the existing `race.ini` (written by any launcher),
@@ -482,16 +553,35 @@ pub fn launch(
     docs_dir: &Path,
     req: &DriveRequest,
 ) -> Result<RunningGame, LaunchError> {
-    let exe = ["acs.exe", "acs_x86.exe"]
-        .iter()
-        .map(|n| install_dir.join(n))
-        .find(|p| p.is_file())
-        .ok_or_else(|| LaunchError::GameExeMissing(install_dir.to_path_buf()))?;
+    let exe = find_game_exe(install_dir)?;
     let mut req = req.clone();
     if req.session_day.is_none() {
         req.session_day = Some(today_unix_day(SystemTime::now()));
     }
     write_race_ini(docs_dir, &req).map_err(LaunchError::WriteRaceIni)?;
+    spawn_game(install_dir, &exe)
+}
+
+/// Write a `[REMOTE]` `race.ini` and start the game to join an online server.
+pub fn launch_online(
+    install_dir: &Path,
+    docs_dir: &Path,
+    req: &OnlineJoinRequest,
+) -> Result<RunningGame, LaunchError> {
+    let exe = find_game_exe(install_dir)?;
+    write_online_race_ini(docs_dir, req).map_err(LaunchError::WriteRaceIni)?;
+    spawn_game(install_dir, &exe)
+}
+
+fn find_game_exe(install_dir: &Path) -> Result<PathBuf, LaunchError> {
+    ["acs.exe", "acs_x86.exe"]
+        .iter()
+        .map(|n| install_dir.join(n))
+        .find(|p| p.is_file())
+        .ok_or_else(|| LaunchError::GameExeMissing(install_dir.to_path_buf()))
+}
+
+fn spawn_game(install_dir: &Path, exe: &Path) -> Result<RunningGame, LaunchError> {
     let started = SystemTime::now();
     let child = Command::new(exe)
         .current_dir(install_dir)
@@ -733,5 +823,33 @@ mod tests {
         let written = fs::read_to_string(race_ini_path(&docs)).unwrap();
         assert_eq!(ini_value(&written, "RACE", "TRACK"), Some("ks_highlands"));
         let _ = fs::remove_dir_all(&docs);
+    }
+
+    #[test]
+    fn online_race_ini_sets_remote_section_and_disables_other_modes() {
+        let req = OnlineJoinRequest {
+            server_ip: "198.51.100.7".into(),
+            server_port: 9600,
+            http_port: 8081,
+            server_name: "Nordschleife Tourist".into(),
+            car_id: "ks_porsche_911_gt3_rs".into(),
+            skin_id: "00_white".into(),
+            password: "secret".into(),
+            driver_name: "Driver".into(),
+            nationality: "DEU".into(),
+        };
+        let ini = online_race_ini(&req);
+        assert_eq!(ini_value(&ini, "REMOTE", "ACTIVE"), Some("1"));
+        assert_eq!(ini_value(&ini, "REMOTE", "SERVER_IP"), Some("198.51.100.7"));
+        assert_eq!(ini_value(&ini, "REMOTE", "SERVER_PORT"), Some("9600"));
+        assert_eq!(ini_value(&ini, "REMOTE", "SERVER_HTTP_PORT"), Some("8081"));
+        assert_eq!(
+            ini_value(&ini, "REMOTE", "REQUESTED_CAR"),
+            Some("ks_porsche_911_gt3_rs")
+        );
+        assert_eq!(ini_value(&ini, "REMOTE", "PASSWORD"), Some("secret"));
+        assert_eq!(ini_value(&ini, "BENCHMARK", "ACTIVE"), Some("0"));
+        assert_eq!(ini_value(&ini, "REPLAY", "ACTIVE"), Some("0"));
+        assert_eq!(ini_value(&ini, "CAR_0", "SKIN"), Some("00_white"));
     }
 }

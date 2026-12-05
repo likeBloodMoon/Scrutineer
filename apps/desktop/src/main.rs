@@ -2,22 +2,55 @@
 
 mod state;
 mod thumbs;
+mod watcher;
 
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use eframe::egui;
 use scrutineer_content::{Car, ScanReport, Track, scan_library, scan_library_cached};
-use scrutineer_launch::{DriveOutcome, DriveRequest, LaunchError};
+use scrutineer_install::{ArchivePreview, DisabledMod, ModKind, UndoOp};
+use scrutineer_launch::{DriveOutcome, DriveRequest, LaunchError, OnlineJoinRequest};
+use scrutineer_online::{OnlineFetchResult, ServerInfo};
 use scrutineer_paths::AcPaths;
 use scrutineer_ui::{
     DriveStatus, Preferences, ScrutineerUi, ThemeMode, UiAction, UiSnapshot, install_fonts,
 };
 
-use crate::state::{SavedSmartList, UserState, cache_db_path, open_in_file_manager};
+use crate::state::{
+    SavedSmartList, UserState, cache_db_path, online_cache_path, open_in_file_manager,
+};
 use crate::thumbs::ThumbCache;
+use crate::watcher::LibraryWatcher;
+
+const UNDO_TOAST_TTL: Duration = Duration::from_secs(6);
+
+enum ModJobResult {
+    Inspected(Result<ArchivePreview, String>),
+    Installed {
+        res: Result<(usize, Vec<(ModKind, String)>), String>,
+        disabled: Vec<DisabledMod>,
+    },
+    Toggled {
+        res: Result<(String, Option<UndoOp>), String>,
+        disabled: Vec<DisabledMod>,
+    },
+    Deleted {
+        res: Result<String, String>,
+        disabled: Vec<DisabledMod>,
+    },
+    Undone {
+        res: Result<String, String>,
+        disabled: Vec<DisabledMod>,
+    },
+}
+
+enum OnlineJobResult {
+    Refreshed(OnlineFetchResult),
+    Direct(Result<ServerInfo, String>),
+}
 
 fn main() -> eframe::Result {
     let options = eframe::NativeOptions {
@@ -63,6 +96,20 @@ struct DesktopApp {
     features: scrutineer_launch::GameFeatures,
     /// Driver name / nationality from the player's existing `race.ini`.
     driver: (String, String),
+    /// Debounced filesystem watcher for `content/cars` and `content/tracks`.
+    watcher: Option<LibraryWatcher>,
+    /// Phase 3: Mod installer & manager state.
+    disabled_mods: Vec<DisabledMod>,
+    pending_archive: Option<ArchivePreview>,
+    installing: bool,
+    install_error: Option<String>,
+    mod_rx: Option<Receiver<ModJobResult>>,
+    undo_toast: Option<(String, UndoOp, Instant)>,
+    /// Phase 4: Online server browser state.
+    online_servers: Vec<ServerInfo>,
+    online_loading: bool,
+    online_notice: Option<String>,
+    online_rx: Option<Receiver<OnlineJobResult>>,
 }
 
 impl DesktopApp {
@@ -74,6 +121,14 @@ impl DesktopApp {
             .and_then(|p| AcPaths::from_install_dir(PathBuf::from(p)))
             .or_else(AcPaths::detect);
         let docs_dir = paths.as_ref().and_then(AcPaths::documents_dir);
+
+        let watcher = paths
+            .as_ref()
+            .and_then(|p| LibraryWatcher::start(&p.install_dir, ctx.clone()));
+        let disabled_mods = paths
+            .as_ref()
+            .map(scrutineer_install::list_disabled_mods)
+            .unwrap_or_default();
 
         let mut app = Self {
             user_state,
@@ -96,6 +151,17 @@ impl DesktopApp {
             weathers: Vec::new(),
             features: scrutineer_launch::GameFeatures::default(),
             driver: ("Player".into(), String::new()),
+            watcher,
+            disabled_mods,
+            pending_archive: None,
+            installing: false,
+            install_error: None,
+            mod_rx: None,
+            undo_toast: None,
+            online_servers: Vec::new(),
+            online_loading: false,
+            online_notice: None,
+            online_rx: None,
         };
         app.refresh_game_info();
         let prefs = app.saved_preferences();
@@ -180,6 +246,225 @@ impl DesktopApp {
                 };
             }
         }
+    }
+
+    fn start_online_join(
+        &mut self,
+        ctx: &egui::Context,
+        server: ServerInfo,
+        car_id: String,
+        password: String,
+    ) {
+        if self.drive_rx.is_some() {
+            return;
+        }
+        if !cfg!(windows) {
+            self.drive_status = DriveStatus::Failed {
+                key: "drive-err-unsupported",
+                detail: None,
+            };
+            self.online_notice = Some("Launching AC is only supported on Windows.".into());
+            return;
+        }
+        let (Some(paths), Some(docs)) = (self.paths.clone(), self.docs_dir.clone()) else {
+            self.online_notice =
+                Some("Assetto Corsa install or Documents folder not found.".into());
+            return;
+        };
+        if scrutineer_paths::steam_running() == Some(false) {
+            self.online_notice = Some("Steam must be running before joining a server.".into());
+            return;
+        }
+        let skin_id = self
+            .cars
+            .iter()
+            .find(|c| c.id == car_id)
+            .and_then(|c| c.skins.first())
+            .map(|s| s.id.clone())
+            .unwrap_or_default();
+        let req = OnlineJoinRequest {
+            server_ip: server.ip,
+            server_port: server.port,
+            http_port: server.cport,
+            server_name: server.name,
+            car_id,
+            skin_id,
+            password,
+            driver_name: self.driver.0.clone(),
+            nationality: self.driver.1.clone(),
+        };
+        match scrutineer_launch::launch_online(&paths.install_dir, &docs, &req) {
+            Ok(game) => {
+                let (tx, rx) = mpsc::channel();
+                let ctx_clone = ctx.clone();
+                thread::spawn(move || {
+                    let _ = tx.send(game.wait(&docs));
+                    ctx_clone.request_repaint();
+                });
+                self.drive_rx = Some(rx);
+                self.drive_status = DriveStatus::Running;
+                self.online_notice = Some("Launched Assetto Corsa to join server.".into());
+            }
+            Err(e) => {
+                self.online_notice = Some(format!("Could not join server: {e}"));
+            }
+        }
+    }
+
+    fn poll_mod_job(&mut self, ctx: &egui::Context) {
+        let Some(rx) = &self.mod_rx else {
+            return;
+        };
+        match rx.try_recv() {
+            Ok(result) => {
+                self.installing = false;
+                self.mod_rx = None;
+                match result {
+                    ModJobResult::Inspected(Ok(preview)) => {
+                        self.install_error = None;
+                        self.pending_archive = Some(preview);
+                    }
+                    ModJobResult::Inspected(Err(e)) => {
+                        self.install_error = Some(e);
+                    }
+                    ModJobResult::Installed { res, disabled } => {
+                        self.disabled_mods = disabled;
+                        match res {
+                            Ok((total, newly_installed)) => {
+                                self.install_error = None;
+                                self.pending_archive = None;
+                                if !newly_installed.is_empty() {
+                                    self.undo_toast = Some((
+                                        format!("Installed {total} mod(s)"),
+                                        UndoOp::DisableInstalled(newly_installed),
+                                        Instant::now() + UNDO_TOAST_TTL,
+                                    ));
+                                }
+                                self.start_scan(ctx);
+                            }
+                            Err(e) => self.install_error = Some(e),
+                        }
+                    }
+                    ModJobResult::Toggled { res, disabled } => {
+                        self.disabled_mods = disabled;
+                        match res {
+                            Ok((msg, undo)) => {
+                                self.install_error = None;
+                                if let Some(op) = undo {
+                                    self.undo_toast =
+                                        Some((msg, op, Instant::now() + UNDO_TOAST_TTL));
+                                }
+                                self.start_scan(ctx);
+                            }
+                            Err(e) => self.install_error = Some(e),
+                        }
+                    }
+                    ModJobResult::Deleted { res, disabled } => {
+                        self.disabled_mods = disabled;
+                        match res {
+                            Ok(_) => self.install_error = None,
+                            Err(e) => self.install_error = Some(e),
+                        }
+                    }
+                    ModJobResult::Undone { res, disabled } => {
+                        self.disabled_mods = disabled;
+                        match res {
+                            Ok(_) => {
+                                self.install_error = None;
+                                self.start_scan(ctx);
+                            }
+                            Err(e) => self.install_error = Some(e),
+                        }
+                    }
+                }
+            }
+            Err(TryRecvError::Disconnected) => {
+                self.installing = false;
+                self.mod_rx = None;
+            }
+            Err(TryRecvError::Empty) => {}
+        }
+    }
+
+    fn poll_online(&mut self) {
+        let Some(rx) = &self.online_rx else {
+            return;
+        };
+        match rx.try_recv() {
+            Ok(result) => {
+                self.online_loading = false;
+                self.online_rx = None;
+                match result {
+                    OnlineJobResult::Refreshed(res) => {
+                        self.online_servers = res.servers;
+                        self.online_notice = res.notice;
+                    }
+                    OnlineJobResult::Direct(Ok(srv)) => {
+                        let key = srv.key();
+                        if let Some(existing) =
+                            self.online_servers.iter_mut().find(|s| s.key() == key)
+                        {
+                            *existing = srv;
+                        } else {
+                            self.online_servers.insert(0, srv);
+                        }
+                        self.online_notice = None;
+                    }
+                    OnlineJobResult::Direct(Err(e)) => {
+                        self.online_notice = Some(e);
+                    }
+                }
+            }
+            Err(TryRecvError::Disconnected) => {
+                self.online_loading = false;
+                self.online_rx = None;
+            }
+            Err(TryRecvError::Empty) => {}
+        }
+    }
+
+    fn start_online_refresh(&mut self, ctx: &egui::Context) {
+        if self.online_loading {
+            return;
+        }
+        let (tx, rx) = mpsc::channel();
+        let ctx_clone = ctx.clone();
+        let cache = online_cache_path();
+        self.online_loading = true;
+        self.online_rx = Some(rx);
+        thread::spawn(move || {
+            let mut res = scrutineer_online::fetch_servers(cache.as_deref());
+            scrutineer_online::probe_pings(&mut res.servers, 80);
+            let _ = tx.send(OnlineJobResult::Refreshed(res));
+            ctx_clone.request_repaint();
+        });
+    }
+
+    fn start_direct_probe(&mut self, ctx: &egui::Context, addr: String) {
+        if self.online_loading {
+            return;
+        }
+        let (ip, port) = match addr.rsplit_once(':') {
+            Some((h, p)) => (
+                h.trim().to_string(),
+                p.trim().parse::<u16>().unwrap_or(8081),
+            ),
+            None => (addr.trim().to_string(), 8081),
+        };
+        let (tx, rx) = mpsc::channel();
+        let ctx_clone = ctx.clone();
+        self.online_loading = true;
+        self.online_rx = Some(rx);
+        thread::spawn(move || {
+            let res = scrutineer_online::probe_direct_server(&ip, port).map(|mut s| {
+                let mut v = vec![s];
+                scrutineer_online::probe_pings(&mut v, 1);
+                s = v.remove(0);
+                s
+            });
+            let _ = tx.send(OnlineJobResult::Direct(res));
+            ctx_clone.request_repaint();
+        });
     }
 
     fn poll_drive(&mut self) {
@@ -271,6 +556,8 @@ impl DesktopApp {
                     let trimmed = raw.trim();
                     if let Some(valid) = AcPaths::from_install_dir(PathBuf::from(trimmed)) {
                         self.docs_dir = valid.documents_dir();
+                        self.watcher = LibraryWatcher::start(&valid.install_dir, ctx.clone());
+                        self.disabled_mods = scrutineer_install::list_disabled_mods(&valid);
                         self.paths = Some(valid);
                         self.path_error = None;
                         self.refresh_game_info();
@@ -324,6 +611,134 @@ impl DesktopApp {
                         self.user_state.save();
                     }
                 }
+                UiAction::DropArchive(path) => {
+                    let Some(paths) = self.paths.clone() else {
+                        self.install_error =
+                            Some("Set your Assetto Corsa folder before installing mods.".into());
+                        continue;
+                    };
+                    if self.installing {
+                        continue;
+                    }
+                    let (tx, rx) = mpsc::channel();
+                    let ctx_clone = ctx.clone();
+                    self.installing = true;
+                    self.install_error = None;
+                    self.mod_rx = Some(rx);
+                    thread::spawn(move || {
+                        let res = scrutineer_install::inspect_archive(&path, &paths);
+                        let _ = tx.send(ModJobResult::Inspected(res));
+                        ctx_clone.request_repaint();
+                    });
+                }
+                UiAction::ToggleArchiveItem(idx) => {
+                    if let Some(preview) = &mut self.pending_archive
+                        && let Some(item) = preview.items.get_mut(idx)
+                    {
+                        item.selected = !item.selected;
+                    }
+                }
+                UiAction::DismissArchivePreview => {
+                    self.pending_archive = None;
+                    self.install_error = None;
+                }
+                UiAction::InstallPendingArchive => {
+                    let (Some(paths), Some(preview)) =
+                        (self.paths.clone(), self.pending_archive.clone())
+                    else {
+                        continue;
+                    };
+                    if self.installing {
+                        continue;
+                    }
+                    let (tx, rx) = mpsc::channel();
+                    let ctx_clone = ctx.clone();
+                    self.installing = true;
+                    self.install_error = None;
+                    self.mod_rx = Some(rx);
+                    thread::spawn(move || {
+                        let res = scrutineer_install::install_preview(&preview, &paths);
+                        let disabled = scrutineer_install::list_disabled_mods(&paths);
+                        let _ = tx.send(ModJobResult::Installed { res, disabled });
+                        ctx_clone.request_repaint();
+                    });
+                }
+                UiAction::SetModEnabled { kind, id, enabled } => {
+                    let Some(paths) = self.paths.clone() else {
+                        continue;
+                    };
+                    if self.installing {
+                        continue;
+                    }
+                    let (tx, rx) = mpsc::channel();
+                    let ctx_clone = ctx.clone();
+                    self.installing = true;
+                    self.mod_rx = Some(rx);
+                    thread::spawn(move || {
+                        let res = scrutineer_install::set_mod_enabled(&paths, kind, &id, enabled)
+                            .map(|()| {
+                                let verb = if enabled { "Enabled" } else { "Disabled" };
+                                let undo = (!enabled).then(|| UndoOp::ReEnable {
+                                    kind,
+                                    id: id.clone(),
+                                });
+                                (format!("{verb} {id}"), undo)
+                            });
+                        let disabled = scrutineer_install::list_disabled_mods(&paths);
+                        let _ = tx.send(ModJobResult::Toggled { res, disabled });
+                        ctx_clone.request_repaint();
+                    });
+                }
+                UiAction::DeleteDisabledMod { kind, id } => {
+                    let Some(paths) = self.paths.clone() else {
+                        continue;
+                    };
+                    if self.installing {
+                        continue;
+                    }
+                    let (tx, rx) = mpsc::channel();
+                    let ctx_clone = ctx.clone();
+                    self.installing = true;
+                    self.mod_rx = Some(rx);
+                    thread::spawn(move || {
+                        let res = scrutineer_install::delete_disabled_mod(&paths, kind, &id)
+                            .map(|()| format!("Deleted {id}"));
+                        let disabled = scrutineer_install::list_disabled_mods(&paths);
+                        let _ = tx.send(ModJobResult::Deleted { res, disabled });
+                        ctx_clone.request_repaint();
+                    });
+                }
+                UiAction::UndoLastToast => {
+                    let (Some(paths), Some((_, op, _))) =
+                        (self.paths.clone(), self.undo_toast.take())
+                    else {
+                        continue;
+                    };
+                    if self.installing {
+                        continue;
+                    }
+                    let (tx, rx) = mpsc::channel();
+                    let ctx_clone = ctx.clone();
+                    self.installing = true;
+                    self.mod_rx = Some(rx);
+                    thread::spawn(move || {
+                        let res = scrutineer_install::apply_undo(&paths, &op);
+                        let disabled = scrutineer_install::list_disabled_mods(&paths);
+                        let _ = tx.send(ModJobResult::Undone { res, disabled });
+                        ctx_clone.request_repaint();
+                    });
+                }
+                UiAction::RefreshOnline => self.start_online_refresh(ctx),
+                UiAction::ProbeDirectServer(addr) => self.start_direct_probe(ctx, addr),
+                UiAction::ToggleFavoriteServer(key) => {
+                    self.user_state.toggle_server_favorite(&key);
+                    self.state_generation += 1;
+                }
+                UiAction::JoinServer {
+                    server,
+                    car_id,
+                    password,
+                } => self.start_online_join(ctx, *server, car_id, password),
             }
         }
     }
@@ -333,7 +748,28 @@ impl eframe::App for DesktopApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.poll_scan();
         self.poll_drive();
+        self.poll_mod_job(ctx);
+        self.poll_online();
         self.thumbs.poll(ctx);
+
+        // Auto-rescan when files in content/cars or content/tracks change on disk.
+        if !self.scanning
+            && !self.installing
+            && self.user_state.first_run_complete
+            && self.watcher.as_ref().is_some_and(|w| w.poll_changed())
+        {
+            self.start_scan(ctx);
+        }
+
+        // Expire undo toast after TTL without polling at 60 fps.
+        if let Some((_, _, expires)) = &self.undo_toast {
+            let now = Instant::now();
+            if now >= *expires {
+                self.undo_toast = None;
+            } else {
+                ctx.request_repaint_after(*expires - now);
+            }
+        }
 
         // Zoom multiplies the OS display scale instead of replacing it (HiDPI-safe).
         if self.applied_zoom != Some(self.ui.ui_scale) {
@@ -370,7 +806,10 @@ impl eframe::App for DesktopApp {
             favorite_cars: &self.user_state.favorite_cars,
             favorite_tracks: &self.user_state.favorite_tracks,
             thumb_cache_mb: self.thumbs.approx_memory_mb(),
-            active_jobs: usize::from(self.scanning) + self.thumbs.in_flight_len(),
+            active_jobs: usize::from(self.scanning)
+                + usize::from(self.installing)
+                + usize::from(self.online_loading)
+                + self.thumbs.in_flight_len(),
             detail_panel_width: self.user_state.detail_panel_width,
             brand_aliases: &self.user_state.brand_aliases,
             smart_lists: &smart_lists,
@@ -382,6 +821,15 @@ impl eframe::App for DesktopApp {
             last_drive: self.user_state.last_drive.as_ref(),
             driver_name: &self.driver.0,
             nationality: &self.driver.1,
+            disabled_mods: &self.disabled_mods,
+            pending_archive: self.pending_archive.as_ref(),
+            installing: self.installing,
+            install_error: self.install_error.as_deref(),
+            undo_toast: self.undo_toast.as_ref().map(|(m, _, _)| m.as_str()),
+            online_servers: &self.online_servers,
+            online_loading: self.online_loading,
+            online_notice: self.online_notice.as_deref(),
+            favorite_servers: &self.user_state.favorite_servers,
         };
 
         let actions = self

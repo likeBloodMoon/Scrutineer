@@ -44,6 +44,9 @@ pub struct UserState {
     /// Track IDs used in Quick Drive, most recent first.
     #[serde(default)]
     pub recent_tracks: Vec<String>,
+    /// Starred online server keys (`ip:port`).
+    #[serde(default)]
+    pub favorite_servers: HashSet<String>,
 }
 
 impl UserState {
@@ -102,6 +105,13 @@ impl UserState {
         }
         self.save();
     }
+
+    pub fn toggle_server_favorite(&mut self, key: &str) {
+        if !self.favorite_servers.remove(key) {
+            self.favorite_servers.insert(key.to_string());
+        }
+        self.save();
+    }
 }
 
 fn state_file_path() -> Option<PathBuf> {
@@ -110,6 +120,10 @@ fn state_file_path() -> Option<PathBuf> {
 
 pub fn cache_db_path() -> Option<PathBuf> {
     config_dir().map(|d| d.join("library_cache.sqlite"))
+}
+
+pub fn online_cache_path() -> Option<PathBuf> {
+    config_dir().map(|d| d.join("online_servers_cache.json"))
 }
 
 fn config_dir() -> Option<PathBuf> {

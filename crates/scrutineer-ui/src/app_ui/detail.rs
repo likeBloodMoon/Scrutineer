@@ -115,6 +115,14 @@ impl ScrutineerUi {
                         self.copied_until = Some(Instant::now() + Duration::from_millis(1400));
                         ui.close_menu();
                     }
+                    if ui.button("Disable car").clicked() {
+                        actions.push(UiAction::SetModEnabled {
+                            kind: ModKind::Car,
+                            id: car.id.clone(),
+                            enabled: false,
+                        });
+                        ui.close_menu();
+                    }
                 },
             );
         });
@@ -453,6 +461,26 @@ impl ScrutineerUi {
             {
                 actions.push(UiAction::OpenFolder(track.dir.clone()));
             }
+            ui.menu_button(
+                RichText::new("…")
+                    .font(FontId::new(TypeScale::BODY, semibold_family()))
+                    .color(p.text_primary),
+                |ui| {
+                    if ui.button("Copy ID").clicked() {
+                        actions.push(UiAction::CopyText(track.id.clone()));
+                        self.copied_until = Some(Instant::now() + Duration::from_millis(1400));
+                        ui.close_menu();
+                    }
+                    if ui.button("Disable track").clicked() {
+                        actions.push(UiAction::SetModEnabled {
+                            kind: ModKind::Track,
+                            id: track.id.clone(),
+                            enabled: false,
+                        });
+                        ui.close_menu();
+                    }
+                },
+            );
         });
 
         // Layout picker: one tile per layout showing its track map (outline), 3 per row.
