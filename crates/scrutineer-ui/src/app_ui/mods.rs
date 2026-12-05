@@ -1,13 +1,19 @@
-use egui::{CornerRadius, FontId, Margin, RichText, ScrollArea, Stroke, Ui, Vec2};
+use std::path::Path;
+
+use egui::{
+    Align, CornerRadius, FontId, Id, Layout, Margin, RichText, ScrollArea, Sense, Stroke,
+    TextureHandle, Ui, Vec2,
+};
+use scrutineer_content::{is_official_car, is_official_track};
 use scrutineer_install::{ArchivePreview, ModKind, format_bytes};
 
 use crate::components::{
     ButtonVariant, StatusKind, button, callout, empty_state, filter_chip, status_badge,
 };
 use crate::fonts::semibold_family;
-use crate::theme::{Palette, Radius, Spacing, TypeScale};
+use crate::theme::{Motion, Palette, Radius, Spacing, TypeScale};
 
-use super::{ScrutineerUi, UiAction, UiSnapshot};
+use super::{ScrutineerUi, UiAction, UiSnapshot, join_meta, paint_image_or_placeholder};
 
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
 pub enum ModsTab {
@@ -17,34 +23,67 @@ pub enum ModsTab {
     Queue,
 }
 
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub enum ModTypeFilter {
+    #[default]
+    All,
+    Cars,
+    Tracks,
+}
+
 #[derive(Default)]
 pub struct ModsUiState {
     pub tab: ModsTab,
+    pub type_filter: ModTypeFilter,
+    pub show_official: bool,
     pub show_unknown_tree: bool,
     pub confirm_delete: Option<(ModKind, String)>,
     pub filter: String,
 }
 
+struct InstalledModRow<'a> {
+    kind: ModKind,
+    id: &'a str,
+    name: &'a str,
+    subtitle: String,
+    preview: Option<&'a Path>,
+    dir: &'a Path,
+    official: bool,
+}
+
 impl ScrutineerUi {
-    pub(super) fn show_mods(
+    pub(super) fn show_mods<'a, F>(
         &mut self,
         ui: &mut Ui,
         p: &Palette,
-        snap: &UiSnapshot<'_>,
+        motion: Motion,
+        snap: &UiSnapshot<'a>,
+        get_thumb: &mut F,
         actions: &mut Vec<UiAction>,
-    ) {
+    ) where
+        F: FnMut(&Path) -> Option<TextureHandle>,
+    {
         self.last_visible_items = 0;
 
-        // Sub-view tabs (Level 2)
-        ui.horizontal(|ui| {
-            let installed_count = snap.cars.len() + snap.tracks.len();
-            let disabled_count = snap.disabled_mods.len();
-            let queue_count = usize::from(snap.pending_archive.is_some());
+        let mod_cars_count = snap.cars.iter().filter(|c| !is_official_car(&c.id)).count();
+        let mod_tracks_count = snap
+            .tracks
+            .iter()
+            .filter(|t| !is_official_track(&t.id))
+            .count();
+        let installed_mods_count = mod_cars_count + mod_tracks_count;
+        let disabled_count = snap.disabled_mods.len();
+        let queue_count = usize::from(snap.pending_archive.is_some());
 
+        // Header & Sub-view tabs (Level 2)
+        ui.horizontal(|ui| {
             for (tab, label) in [
-                (ModsTab::Installed, format!("Installed ({installed_count})")),
+                (
+                    ModsTab::Installed,
+                    format!("Installed Mods ({installed_mods_count})"),
+                ),
                 (ModsTab::Disabled, format!("Disabled ({disabled_count})")),
-                (ModsTab::Queue, format!("Queue ({queue_count})")),
+                (ModsTab::Queue, format!("Install Queue ({queue_count})")),
             ] {
                 if filter_chip(ui, p, &label, self.mods_ui.tab == tab).clicked() {
                     self.mods_ui.tab = tab;
@@ -54,11 +93,44 @@ impl ScrutineerUi {
 
         ui.add_space(Spacing::MD);
 
+        if let Some(err) = snap.install_error {
+            callout(ui, p, StatusKind::Error, "Mod operation failed", err);
+            ui.add_space(Spacing::MD);
+        }
+
         match self.mods_ui.tab {
             ModsTab::Queue => self.show_mods_queue(ui, p, snap, actions),
             ModsTab::Disabled => self.show_mods_disabled(ui, p, snap, actions),
-            ModsTab::Installed => self.show_mods_installed(ui, p, snap, actions),
+            ModsTab::Installed => {
+                self.show_mods_installed(ui, p, motion, snap, get_thumb, actions);
+            }
         }
+    }
+
+    fn show_drop_banner(&self, ui: &mut Ui, p: &Palette) {
+        egui::Frame::NONE
+            .fill(p.bg_surface)
+            .stroke(Stroke::new(1.0, p.border_control))
+            .corner_radius(CornerRadius::same(Radius::LG))
+            .inner_margin(Margin::symmetric(Spacing::LG as i8, Spacing::MD as i8))
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.vertical(|ui| {
+                        ui.label(
+                            RichText::new("Drop a .zip or .7z mod archive anywhere in this window")
+                                .font(FontId::new(TypeScale::BODY, semibold_family()))
+                                .color(p.text_primary),
+                        );
+                        ui.label(
+                            RichText::new(
+                                "Cars, tracks, and Python apps are inspected for conflicts before extracting.",
+                            )
+                            .font(TypeScale::caption())
+                            .color(p.text_secondary),
+                        );
+                    });
+                });
+            });
     }
 
     fn show_mods_queue(
@@ -68,11 +140,6 @@ impl ScrutineerUi {
         snap: &UiSnapshot<'_>,
         actions: &mut Vec<UiAction>,
     ) {
-        if let Some(err) = snap.install_error {
-            callout(ui, p, StatusKind::Error, "Mod operation failed", err);
-            ui.add_space(Spacing::MD);
-        }
-
         if snap.installing {
             callout(
                 ui,
@@ -120,13 +187,12 @@ impl ScrutineerUi {
                     if preview.total_bytes > 0 {
                         ui.label(
                             RichText::new(format_bytes(preview.total_bytes))
-                                .font(TypeScale::mono_caption())
+                                .font(TypeScale::caption())
                                 .color(p.text_muted),
                         );
                     }
                 });
-
-                ui.add_space(Spacing::MD);
+                ui.add_space(Spacing::SM);
 
                 if preview.items.is_empty() {
                     callout(
@@ -134,9 +200,9 @@ impl ScrutineerUi {
                         p,
                         StatusKind::Warning,
                         "Couldn't recognise this archive as an Assetto Corsa mod",
-                        "No ui_car.json, ui_track.json, or apps/python/ folders were found inside.",
+                        "No ui_car.json, ui_track.json, or apps/python folder was found inside.",
                     );
-                    ui.add_space(Spacing::MD);
+                    ui.add_space(Spacing::SM);
                     ui.horizontal(|ui| {
                         let lbl = if self.mods_ui.show_unknown_tree {
                             "Hide contents"
@@ -147,74 +213,95 @@ impl ScrutineerUi {
                             self.mods_ui.show_unknown_tree = !self.mods_ui.show_unknown_tree;
                         }
                         if button(ui, p, ButtonVariant::Subtle, "Dismiss", true, false).clicked() {
-                            self.mods_ui.show_unknown_tree = false;
                             actions.push(UiAction::DismissArchivePreview);
+                            self.mods_ui.show_unknown_tree = false;
                         }
                     });
+
                     if self.mods_ui.show_unknown_tree {
                         ui.add_space(Spacing::SM);
-                        ScrollArea::vertical().max_height(260.0).show(ui, |ui| {
-                            for path in &preview.file_tree {
-                                ui.label(
-                                    RichText::new(path)
-                                        .font(TypeScale::mono_caption())
-                                        .color(p.text_secondary),
-                                );
-                            }
-                        });
+                        ScrollArea::vertical()
+                            .max_height(260.0)
+                            .auto_shrink([false; 2])
+                            .show(ui, |ui| {
+                                for entry in &preview.file_tree {
+                                    ui.label(
+                                        RichText::new(entry)
+                                            .font(TypeScale::mono_caption())
+                                            .color(p.text_secondary),
+                                    );
+                                }
+                            });
                     }
                     return;
                 }
 
-                let conflicts = preview.items.iter().filter(|i| i.already_installed).count();
-                if conflicts > 0 {
-                    status_badge(
+                let selected_count = preview.items.iter().filter(|i| i.selected).count();
+                let conflict_count = preview
+                    .items
+                    .iter()
+                    .filter(|i| i.selected && i.already_installed)
+                    .count();
+
+                if conflict_count > 0 {
+                    callout(
                         ui,
                         p,
                         StatusKind::Warning,
-                        &format!("{conflicts} conflict(s) — already installed"),
+                        &format!("{conflict_count} selected item(s) already installed"),
+                        "Checked conflicts will overwrite existing folders. Uncheck any item to skip it.",
                     );
                     ui.add_space(Spacing::SM);
                 }
 
-                ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
-                    for (idx, item) in preview.items.iter().enumerate() {
-                        ui.horizontal(|ui| {
-                            let mut checked = item.selected;
-                            if ui.checkbox(&mut checked, "").changed() {
-                                actions.push(UiAction::ToggleArchiveItem(idx));
-                            }
-                            ui.label(
-                                RichText::new(format!("[{}]", item.kind.label()))
-                                    .font(TypeScale::mono_caption())
-                                    .color(p.accent_text),
-                            );
-                            ui.label(
-                                RichText::new(&item.id)
-                                    .font(FontId::new(TypeScale::BODY, semibold_family()))
-                                    .color(p.text_primary),
-                            );
-                            ui.label(
-                                RichText::new(format_bytes(item.unpacked_bytes))
-                                    .font(TypeScale::mono_caption())
-                                    .color(p.text_muted),
-                            );
-                            if item.already_installed {
-                                status_badge(ui, p, StatusKind::Warning, "Will overwrite");
-                            }
-                        });
-                    }
-                });
+                ScrollArea::vertical()
+                    .max_height(320.0)
+                    .auto_shrink([false; 2])
+                    .show(ui, |ui| {
+                        for (idx, item) in preview.items.iter().enumerate() {
+                            ui.horizontal(|ui| {
+                                let mut checked = item.selected;
+                                if ui.checkbox(&mut checked, "").changed() {
+                                    actions.push(UiAction::ToggleArchiveItem(idx));
+                                }
+                                ui.label(
+                                    RichText::new(item.kind.label())
+                                        .font(TypeScale::mono_caption())
+                                        .color(p.text_muted),
+                                );
+                                ui.label(
+                                    RichText::new(&item.id)
+                                        .font(FontId::new(TypeScale::BODY, semibold_family()))
+                                        .color(p.text_primary),
+                                );
+                                ui.label(
+                                    RichText::new(format_bytes(item.unpacked_bytes))
+                                        .font(TypeScale::caption())
+                                        .color(p.text_muted),
+                                );
+                                if item.already_installed {
+                                    status_badge(
+                                        ui,
+                                        p,
+                                        StatusKind::Warning,
+                                        "Already installed — will overwrite",
+                                    );
+                                } else {
+                                    status_badge(ui, p, StatusKind::Success, "New");
+                                }
+                            });
+                            ui.add_space(Spacing::XS);
+                        }
+                    });
 
-                ui.add_space(Spacing::LG);
-                let selected_count = preview.items.iter().filter(|i| i.selected).count();
+                ui.add_space(Spacing::MD);
                 ui.horizontal(|ui| {
-                    let lbl = format!("Install ({selected_count})");
+                    let install_lbl = format!("Install ({selected_count})");
                     if button(
                         ui,
                         p,
                         ButtonVariant::Primary,
-                        &lbl,
+                        &install_lbl,
                         selected_count > 0,
                         false,
                     )
@@ -241,7 +328,7 @@ impl ScrutineerUi {
                 ui,
                 p,
                 "No disabled mods",
-                "Disabling a car or track moves it safely to a disabled folder instead of deleting it.",
+                "Disabling a car or track moves it safely to cars_disabled or tracks_disabled without deleting files.",
                 None,
             );
             return;
@@ -254,90 +341,84 @@ impl ScrutineerUi {
                     egui::Frame::NONE
                         .fill(p.bg_surface)
                         .stroke(Stroke::new(1.0, p.border_subtle))
-                        .corner_radius(CornerRadius::same(Radius::MD))
+                        .corner_radius(CornerRadius::same(Radius::LG))
                         .inner_margin(Margin::symmetric(Spacing::MD as i8, Spacing::SM as i8))
                         .show(ui, |ui| {
                             ui.horizontal(|ui| {
-                                ui.label(
-                                    RichText::new(m.kind.label())
-                                        .font(TypeScale::mono_caption())
-                                        .color(p.text_muted),
-                                );
+                                mod_kind_pill(ui, p, m.kind.label(), false);
+                                ui.add_space(Spacing::XS);
                                 ui.label(
                                     RichText::new(&m.id)
                                         .font(FontId::new(TypeScale::BODY, semibold_family()))
                                         .color(p.text_primary),
                                 );
-                                ui.with_layout(
-                                    egui::Layout::right_to_left(egui::Align::Center),
-                                    |ui| {
-                                        let is_confirming = self
-                                            .mods_ui
-                                            .confirm_delete
-                                            .as_ref()
-                                            .is_some_and(|(k, id)| *k == m.kind && id == &m.id);
-                                        if is_confirming {
-                                            if button(
-                                                ui,
-                                                p,
-                                                ButtonVariant::Destructive,
-                                                "Confirm delete",
-                                                true,
-                                                false,
-                                            )
-                                            .clicked()
-                                            {
-                                                actions.push(UiAction::DeleteDisabledMod {
-                                                    kind: m.kind,
-                                                    id: m.id.clone(),
-                                                });
-                                                self.mods_ui.confirm_delete = None;
-                                            }
-                                            if button(
-                                                ui,
-                                                p,
-                                                ButtonVariant::Subtle,
-                                                "Cancel",
-                                                true,
-                                                false,
-                                            )
-                                            .clicked()
-                                            {
-                                                self.mods_ui.confirm_delete = None;
-                                            }
-                                        } else {
-                                            if button(
-                                                ui,
-                                                p,
-                                                ButtonVariant::Destructive,
-                                                "Delete permanently…",
-                                                true,
-                                                false,
-                                            )
-                                            .clicked()
-                                            {
-                                                self.mods_ui.confirm_delete =
-                                                    Some((m.kind, m.id.clone()));
-                                            }
-                                            if button(
-                                                ui,
-                                                p,
-                                                ButtonVariant::Secondary,
-                                                "Enable",
-                                                true,
-                                                false,
-                                            )
-                                            .clicked()
-                                            {
-                                                actions.push(UiAction::SetModEnabled {
-                                                    kind: m.kind,
-                                                    id: m.id.clone(),
-                                                    enabled: true,
-                                                });
-                                            }
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    let is_confirming = self
+                                        .mods_ui
+                                        .confirm_delete
+                                        .as_ref()
+                                        .is_some_and(|(k, id)| *k == m.kind && id == &m.id);
+                                    if is_confirming {
+                                        if button(
+                                            ui,
+                                            p,
+                                            ButtonVariant::Destructive,
+                                            "Confirm delete",
+                                            true,
+                                            false,
+                                        )
+                                        .clicked()
+                                        {
+                                            actions.push(UiAction::DeleteDisabledMod {
+                                                kind: m.kind,
+                                                id: m.id.clone(),
+                                            });
+                                            self.mods_ui.confirm_delete = None;
                                         }
-                                    },
-                                );
+                                        if button(
+                                            ui,
+                                            p,
+                                            ButtonVariant::Subtle,
+                                            "Cancel",
+                                            true,
+                                            false,
+                                        )
+                                        .clicked()
+                                        {
+                                            self.mods_ui.confirm_delete = None;
+                                        }
+                                    } else {
+                                        if button(
+                                            ui,
+                                            p,
+                                            ButtonVariant::Destructive,
+                                            "Delete permanently…",
+                                            true,
+                                            false,
+                                        )
+                                        .clicked()
+                                        {
+                                            self.mods_ui.confirm_delete =
+                                                Some((m.kind, m.id.clone()));
+                                        }
+                                        if button(
+                                            ui,
+                                            p,
+                                            ButtonVariant::Secondary,
+                                            "Enable",
+                                            true,
+                                            false,
+                                        )
+                                        .clicked()
+                                        {
+                                            actions.push(UiAction::SetModEnabled {
+                                                kind: m.kind,
+                                                id: m.id.clone(),
+                                                enabled: true,
+                                            });
+                                        }
+                                    }
+                                });
                             });
                         });
                     ui.add_space(Spacing::XS);
@@ -345,94 +426,257 @@ impl ScrutineerUi {
             });
     }
 
-    fn show_mods_installed(
+    fn show_mods_installed<'a, F>(
         &mut self,
         ui: &mut Ui,
         p: &Palette,
-        snap: &UiSnapshot<'_>,
+        motion: Motion,
+        snap: &UiSnapshot<'a>,
+        get_thumb: &mut F,
         actions: &mut Vec<UiAction>,
-    ) {
-        ui.horizontal(|ui| {
+    ) where
+        F: FnMut(&Path) -> Option<TextureHandle>,
+    {
+        self.show_drop_banner(ui, p);
+        ui.add_space(Spacing::MD);
+
+        // Search & filter bar
+        ui.horizontal_wrapped(|ui| {
             ui.add(
                 egui::TextEdit::singleline(&mut self.mods_ui.filter)
-                    .desired_width(280.0)
-                    .hint_text("Filter installed cars & tracks…"),
+                    .desired_width(260.0)
+                    .hint_text("Search mod cars, tracks, authors…"),
             );
-            ui.label(
-                RichText::new("Drop any .zip or .7z onto the window to install")
-                    .font(TypeScale::caption())
-                    .color(p.text_muted),
-            );
+
+            for (tf, lbl) in [
+                (ModTypeFilter::All, "All"),
+                (ModTypeFilter::Cars, "Cars"),
+                (ModTypeFilter::Tracks, "Tracks"),
+            ] {
+                if filter_chip(ui, p, lbl, self.mods_ui.type_filter == tf).clicked() {
+                    self.mods_ui.type_filter = tf;
+                }
+            }
+
+            ui.separator();
+            if filter_chip(ui, p, "Include Kunos base", self.mods_ui.show_official).clicked() {
+                self.mods_ui.show_official = !self.mods_ui.show_official;
+            }
         });
-        ui.add_space(Spacing::SM);
+        ui.add_space(Spacing::MD);
 
         let q = self.mods_ui.filter.trim().to_ascii_lowercase();
-        let rows: Vec<(ModKind, &str, &str)> = snap
-            .cars
-            .iter()
-            .filter(|c| {
-                q.is_empty()
-                    || c.name.to_ascii_lowercase().contains(&q)
-                    || c.id.to_ascii_lowercase().contains(&q)
-            })
-            .map(|c| (ModKind::Car, c.id.as_str(), c.name.as_str()))
-            .chain(
-                snap.tracks
-                    .iter()
-                    .filter(|t| {
-                        q.is_empty()
-                            || t.name.to_ascii_lowercase().contains(&q)
-                            || t.id.to_ascii_lowercase().contains(&q)
-                    })
-                    .map(|t| (ModKind::Track, t.id.as_str(), t.name.as_str())),
-            )
-            .collect();
+        let show_cars = matches!(
+            self.mods_ui.type_filter,
+            ModTypeFilter::All | ModTypeFilter::Cars
+        );
+        let show_tracks = matches!(
+            self.mods_ui.type_filter,
+            ModTypeFilter::All | ModTypeFilter::Tracks
+        );
 
-        let row_h = 38.0;
+        let mut rows: Vec<InstalledModRow<'a>> = Vec::new();
+        if show_cars {
+            for c in snap.cars {
+                let official = is_official_car(&c.id);
+                if official && !self.mods_ui.show_official {
+                    continue;
+                }
+                if !q.is_empty()
+                    && !c.name.to_ascii_lowercase().contains(&q)
+                    && !c.id.to_ascii_lowercase().contains(&q)
+                    && !c.brand.to_ascii_lowercase().contains(&q)
+                    && !c.author.to_ascii_lowercase().contains(&q)
+                {
+                    continue;
+                }
+                let subtitle = join_meta(&[&c.brand, &c.class, &c.author]);
+                rows.push(InstalledModRow {
+                    kind: ModKind::Car,
+                    id: &c.id,
+                    name: &c.name,
+                    subtitle,
+                    preview: c.preview.as_deref(),
+                    dir: &c.dir,
+                    official,
+                });
+            }
+        }
+        if show_tracks {
+            for t in snap.tracks {
+                let official = is_official_track(&t.id);
+                if official && !self.mods_ui.show_official {
+                    continue;
+                }
+                if !q.is_empty()
+                    && !t.name.to_ascii_lowercase().contains(&q)
+                    && !t.id.to_ascii_lowercase().contains(&q)
+                    && !t.country.to_ascii_lowercase().contains(&q)
+                {
+                    continue;
+                }
+                let layouts_str = if t.layouts.len() > 1 {
+                    format!("{} layouts", t.layouts.len())
+                } else {
+                    String::new()
+                };
+                let subtitle = join_meta(&[&t.country, &t.city, &layouts_str]);
+                rows.push(InstalledModRow {
+                    kind: ModKind::Track,
+                    id: &t.id,
+                    name: &t.name,
+                    subtitle,
+                    preview: t.preview.as_deref(),
+                    dir: &t.dir,
+                    official,
+                });
+            }
+        }
+
+        if rows.is_empty() {
+            if !q.is_empty() {
+                if empty_state(
+                    ui,
+                    p,
+                    "No matching mods",
+                    "Try a different search term or clear your filter.",
+                    Some("Clear search"),
+                ) {
+                    self.mods_ui.filter.clear();
+                }
+            } else {
+                let _ = empty_state(
+                    ui,
+                    p,
+                    "No community mods installed yet",
+                    "Drop any .zip or .7z car or track archive onto this window to install it.",
+                    None,
+                );
+            }
+            return;
+        }
+
+        let row_h = 80.0;
         ScrollArea::vertical().auto_shrink([false; 2]).show_rows(
             ui,
             row_h,
             rows.len(),
             |ui, range| {
+                self.last_visible_items = range.len();
                 for i in range {
-                    let (kind, id, name) = rows[i];
-                    ui.allocate_ui_with_layout(
-                        Vec2::new(ui.available_width(), row_h - 4.0),
-                        egui::Layout::left_to_right(egui::Align::Center),
-                        |ui| {
+                    let row = &rows[i];
+                    let card_h = row_h - Spacing::SM;
+                    let avail_w = ui.available_width();
+                    let (card_rect, _) =
+                        ui.allocate_exact_size(Vec2::new(avail_w, card_h), Sense::hover());
+
+                    ui.painter().rect_filled(
+                        card_rect,
+                        CornerRadius::same(Radius::LG),
+                        p.bg_surface,
+                    );
+                    ui.painter().rect_stroke(
+                        card_rect,
+                        CornerRadius::same(Radius::LG),
+                        Stroke::new(1.0, p.border_subtle),
+                        egui::StrokeKind::Inside,
+                    );
+
+                    let inner = card_rect.shrink2(Vec2::new(Spacing::MD, Spacing::SM));
+                    let mut row_ui = ui.new_child(
+                        egui::UiBuilder::new()
+                            .max_rect(inner)
+                            .layout(Layout::left_to_right(Align::Center)),
+                    );
+
+                    // 16:9 thumbnail
+                    let thumb_h = inner.height().min(56.0);
+                    let thumb_w = (thumb_h * 16.0 / 9.0).round();
+                    let (thumb_rect, _) =
+                        row_ui.allocate_exact_size(Vec2::new(thumb_w, thumb_h), Sense::hover());
+                    let tex = row.preview.and_then(&mut *get_thumb);
+                    paint_image_or_placeholder(
+                        &mut row_ui,
+                        p,
+                        motion,
+                        Id::new(("mod_thumb", row.kind as u8, row.id)),
+                        thumb_rect,
+                        CornerRadius::same(Radius::MD),
+                        tex.as_ref(),
+                    );
+
+                    row_ui.add_space(Spacing::MD);
+
+                    // Title + pills + metadata
+                    row_ui.vertical(|ui| {
+                        ui.horizontal(|ui| {
                             ui.label(
-                                RichText::new(kind.label())
-                                    .font(TypeScale::mono_caption())
-                                    .color(p.text_muted),
-                            );
-                            ui.label(
-                                RichText::new(name)
+                                RichText::new(row.name)
                                     .font(FontId::new(TypeScale::BODY, semibold_family()))
                                     .color(p.text_primary),
                             );
+                            mod_kind_pill(ui, p, row.kind.label(), false);
+                            if row.official {
+                                mod_kind_pill(ui, p, "Kunos", true);
+                            }
+                        });
+                        ui.add_space(2.0);
+                        ui.horizontal(|ui| {
+                            if !row.subtitle.is_empty() {
+                                ui.label(
+                                    RichText::new(&row.subtitle)
+                                        .font(TypeScale::caption())
+                                        .color(p.text_secondary),
+                                );
+                                ui.label(
+                                    RichText::new("·")
+                                        .font(TypeScale::caption())
+                                        .color(p.text_muted),
+                                );
+                            }
                             ui.label(
-                                RichText::new(id)
+                                RichText::new(row.id)
                                     .font(TypeScale::mono_caption())
                                     .color(p.text_muted),
                             );
-                            ui.with_layout(
-                                egui::Layout::right_to_left(egui::Align::Center),
-                                |ui| {
-                                    if button(ui, p, ButtonVariant::Subtle, "Disable", true, false)
-                                        .clicked()
-                                    {
-                                        actions.push(UiAction::SetModEnabled {
-                                            kind,
-                                            id: id.to_string(),
-                                            enabled: false,
-                                        });
-                                    }
-                                },
-                            );
-                        },
-                    );
+                        });
+                    });
+
+                    // Right-aligned actions
+                    row_ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if button(ui, p, ButtonVariant::Secondary, "Disable", true, false).clicked()
+                        {
+                            actions.push(UiAction::SetModEnabled {
+                                kind: row.kind,
+                                id: row.id.to_string(),
+                                enabled: false,
+                            });
+                        }
+                        if button(ui, p, ButtonVariant::Subtle, "Open folder", true, false)
+                            .clicked()
+                        {
+                            actions.push(UiAction::OpenFolder(row.dir.to_path_buf()));
+                        }
+                    });
                 }
             },
         );
     }
+}
+
+fn mod_kind_pill(ui: &mut Ui, p: &Palette, label: &str, muted: bool) {
+    let bg = if muted { p.bg_canvas } else { p.bg_elevated };
+    let fg = if muted {
+        p.text_muted
+    } else {
+        p.text_secondary
+    };
+    egui::Frame::NONE
+        .fill(bg)
+        .stroke(Stroke::new(1.0, p.border_subtle))
+        .corner_radius(CornerRadius::same(Radius::SM))
+        .inner_margin(Margin::symmetric(6, 1))
+        .show(ui, |ui| {
+            ui.label(RichText::new(label).font(TypeScale::caption()).color(fg));
+        });
 }

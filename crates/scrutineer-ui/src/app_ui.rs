@@ -789,7 +789,7 @@ impl ScrutineerUi {
                         self.show_online(ui, &p, snap, &mut actions);
                     }
                     Section::Mods => {
-                        self.show_mods(ui, &p, snap, &mut actions);
+                        self.show_mods(ui, &p, motion, snap, &mut get_thumb, &mut actions);
                     }
                     Section::Evo => {
                         self.last_visible_items = 0;

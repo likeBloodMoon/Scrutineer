@@ -75,6 +75,29 @@ pub fn is_official_car(id: &str) -> bool {
     id.starts_with("ks_") || OFFICIAL_CARS_WITHOUT_KS_PREFIX.contains(&id)
 }
 
+/// Official Kunos base-game tracks that do not use the `ks_` folder prefix.
+const OFFICIAL_TRACKS_WITHOUT_KS_PREFIX: &[&str] = &[
+    "drag",
+    "drift",
+    "imola",
+    "magione",
+    "monza",
+    "monza66",
+    "mugello",
+    "nurburgring",
+    "silverstone",
+    "silverstone-international",
+    "silverstone-national",
+    "spa",
+    "trento-bondone",
+    "vallelunga",
+];
+
+/// Whether a track folder ID belongs to official Kunos content (base game or DLC).
+pub fn is_official_track(id: &str) -> bool {
+    id.starts_with("ks_") || OFFICIAL_TRACKS_WITHOUT_KS_PREFIX.contains(&id)
+}
+
 /// Normalize a brand string for variant merging: lowercase, ignore spaces/hyphens/underscores.
 /// Example: `"Mercedes-Benz"`, `"Mercedes Benz"`, and `"mercedes_benz"` all map to `"mercedesbenz"`.
 pub fn normalize_brand_key(raw: &str) -> String {
