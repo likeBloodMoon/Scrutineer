@@ -56,10 +56,7 @@ impl ThumbCache {
             let tx = res_tx.clone();
             let ctx_clone = ctx.clone();
             thread::spawn(move || {
-                loop {
-                    let Some(path) = queue.pop_newest() else {
-                        break;
-                    };
+                while let Some(path) = queue.pop_newest() {
                     let image = decode_thumbnail(&path);
                     let bytes = image.as_ref().map(|i| i.pixels.len() * 4).unwrap_or(0);
                     if tx.send(DecodedThumb { path, image, bytes }).is_err() {
