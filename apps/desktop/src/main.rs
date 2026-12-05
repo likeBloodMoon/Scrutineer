@@ -295,9 +295,14 @@ impl DesktopApp {
         if self.steam_id.is_none() {
             self.steam_id = scrutineer_paths::detect_steam_id();
         }
+        let tcp_port = if server.tport != 0 {
+            server.tport
+        } else {
+            server.port
+        };
         let req = OnlineJoinRequest {
             server_ip: server.ip,
-            server_port: server.port,
+            server_port: tcp_port,
             http_port: server.cport,
             server_name: server.name,
             track_id: server.track_id,

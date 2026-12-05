@@ -566,6 +566,18 @@ impl ScrutineerUi {
             ui.add_space(gap);
         }
 
+        // Aggregate live slot counts per model if `/JSON|` loaded
+        let mut slot_counts: HashMap<&str, (usize, usize)> = HashMap::new();
+        if let Some(details) = live {
+            for slot in &details.slots {
+                let entry = slot_counts.entry(slot.model.as_str()).or_insert((0, 0));
+                entry.1 += 1;
+                if !slot.connected {
+                    entry.0 += 1;
+                }
+            }
+        }
+
         // 5. Join bar (when ready) or Missing Content callout
         ui.add_space(Spacing::MD);
         let available_cars: Vec<&String> = srv
@@ -573,13 +585,22 @@ impl ScrutineerUi {
             .iter()
             .filter(|c| installed_cars.contains(c.as_str()))
             .collect();
-        if self
-            .online_ui
-            .selected_car_id
-            .as_deref()
-            .is_none_or(|cid| !available_cars.iter().any(|c| c.as_str() == cid))
-        {
-            self.online_ui.selected_car_id = available_cars.first().map(|s| (*s).clone());
+        let has_free = |cid: &str| {
+            slot_counts
+                .get(cid)
+                .map(|(free, _)| *free > 0)
+                .unwrap_or(true)
+        };
+        // Auto-select an installed car that actually has a free slot when live data is present.
+        if self.online_ui.selected_car_id.as_deref().is_none_or(|cid| {
+            !available_cars.iter().any(|c| c.as_str() == cid)
+                || (!has_free(cid) && available_cars.iter().any(|c| has_free(c.as_str())))
+        }) {
+            self.online_ui.selected_car_id = available_cars
+                .iter()
+                .find(|c| has_free(c.as_str()))
+                .or_else(|| available_cars.first())
+                .map(|s| (*s).clone());
         }
 
         if !check.ready {
@@ -607,6 +628,7 @@ impl ScrutineerUi {
                 &parts.join("\n"),
             );
         } else if let Some(car_id) = self.online_ui.selected_car_id.clone() {
+            let selected_has_slot = has_free(&car_id);
             ui.horizontal_wrapped(|ui| {
                 if srv.password {
                     ui.add(
@@ -616,7 +638,21 @@ impl ScrutineerUi {
                             .hint_text("Server password"),
                     );
                 }
-                if button(ui, p, ButtonVariant::Primary, "Join server", true, false).clicked() {
+                let join_label = if selected_has_slot {
+                    "Join server"
+                } else {
+                    "No free slots for car"
+                };
+                if button(
+                    ui,
+                    p,
+                    ButtonVariant::Primary,
+                    join_label,
+                    selected_has_slot,
+                    false,
+                )
+                .clicked()
+                {
                     actions.push(UiAction::JoinServer {
                         server: Box::new(srv.clone()),
                         car_id,
@@ -636,27 +672,28 @@ impl ScrutineerUi {
             );
             ui.add_space(Spacing::SM);
 
-            // Aggregate live slot counts per model if `/JSON|` loaded
-            let mut slot_counts: HashMap<&str, (usize, usize)> = HashMap::new();
-            if let Some(details) = live {
-                for slot in &details.slots {
-                    let entry = slot_counts.entry(slot.model.as_str()).or_insert((0, 0));
-                    entry.1 += 1;
-                    if !slot.connected {
-                        entry.0 += 1;
-                    }
+            // Show installed cars with free slots first so the player can pick immediately.
+            let mut sorted_cars: Vec<&String> = srv.cars.iter().collect();
+            sorted_cars.sort_by_key(|cid| {
+                let installed = installed_cars.contains(cid.as_str());
+                let free = has_free(cid.as_str());
+                match (installed, free) {
+                    (true, true) => 0u8,
+                    (true, false) => 1u8,
+                    (false, _) => 2u8,
                 }
-            }
+            });
 
             let visible_cars = if self.online_ui.show_all_cars {
-                srv.cars.len()
+                sorted_cars.len()
             } else {
-                srv.cars.len().min(8)
+                sorted_cars.len().min(8)
             };
 
-            for cid in &srv.cars[..visible_cars] {
-                let car_obj = snap.cars.iter().find(|c| c.id == *cid);
+            for cid in &sorted_cars[..visible_cars] {
+                let car_obj = snap.cars.iter().find(|c| c.id == **cid);
                 let is_installed = car_obj.is_some();
+                let is_free = has_free(cid.as_str());
                 let is_picked = self.online_ui.selected_car_id.as_deref() == Some(cid.as_str());
 
                 let card_bg = if is_picked {
@@ -712,28 +749,30 @@ impl ScrutineerUi {
                                 ));
                             });
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                if is_installed {
+                                if !is_installed {
+                                    status_badge(ui, p, StatusKind::Warning, "Missing");
+                                } else if !is_free {
+                                    status_badge(ui, p, StatusKind::Warning, "Full");
+                                } else {
                                     status_badge(
                                         ui,
                                         p,
                                         StatusKind::Success,
-                                        if is_picked { "Selected" } else { "Installed" },
+                                        if is_picked { "Selected" } else { "Available" },
                                     );
-                                } else {
-                                    status_badge(ui, p, StatusKind::Warning, "Missing");
                                 }
                             });
                         });
                     })
                     .response
-                    .interact(if is_installed {
+                    .interact(if is_installed && is_free {
                         Sense::click()
                     } else {
                         Sense::hover()
                     });
 
-                if is_installed && resp.clicked() {
-                    self.online_ui.selected_car_id = Some(cid.clone());
+                if is_installed && is_free && resp.clicked() {
+                    self.online_ui.selected_car_id = Some((*cid).clone());
                 }
                 ui.add_space(Spacing::XS);
             }
