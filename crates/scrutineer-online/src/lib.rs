@@ -340,7 +340,8 @@ pub fn parse_lobby_json(raw: &str) -> Result<Vec<ServerInfo>, serde_json::Error>
         .collect())
 }
 
-/// Parse AC's track string — handling both `"track-layout"` and CSP's `"csp/<ver>/../track-layout"`.
+/// Parse AC's track string — handling `"track-layout"`, `"csp/<ver>/../track-layout"`,
+/// and multi-segment CSP prefixes like `"csp/4293/d/../charlotte_motor_speedway-oval"`.
 pub fn parse_track_spec(raw: &str) -> (String, String, Option<u32>) {
     let mut s = raw.trim();
     let mut min_csp = None;
@@ -348,10 +349,21 @@ pub fn parse_track_spec(raw: &str) -> (String, String, Option<u32>) {
         && let Some((ver, after_ver)) = rest.split_once('/')
     {
         min_csp = ver.parse::<u32>().ok();
-        s = after_ver.strip_prefix("../").unwrap_or(after_ver);
+        s = after_ver
+            .rsplit_once("/../")
+            .map(|(_, t)| t)
+            .or_else(|| after_ver.strip_prefix("../"))
+            .unwrap_or(after_ver);
     }
     let (track, layout) = split_track_and_layout(s);
     (track, layout, min_csp)
+}
+
+/// Strip non-printable ASCII control characters (e.g. `\u{0004}` used to force-sort server names)
+/// that otherwise render as missing-glyph boxes.
+pub fn clean_server_name(raw: &str) -> String {
+    let cleaned: String = raw.chars().filter(|c| !c.is_control()).collect();
+    cleaned.trim().to_string()
 }
 
 /// Split AC's `"track-layout"` format (`ks_nordschleife-touristenfahrten`) into `(track, layout)`.
@@ -413,7 +425,7 @@ impl RawLobbyServer {
             port: self.port,
             cport,
             tport: self.tport,
-            name: self.name,
+            name: clean_server_name(&self.name),
             track_raw: self.track,
             track_id,
             layout_id,
@@ -471,6 +483,14 @@ mod tests {
         assert_eq!(
             parse_track_spec("csp/2699/../la_canyons-freeroam"),
             ("la_canyons".into(), "freeroam".into(), Some(2699))
+        );
+        assert_eq!(
+            parse_track_spec("csp/4293/d/../charlotte_motor_speedway-oval"),
+            ("charlotte_motor_speedway".into(), "oval".into(), Some(4293))
+        );
+        assert_eq!(
+            clean_server_name("\u{0004}\u{0004}A\u{0004}!\u{0004} | EuroRacers"),
+            "A! | EuroRacers"
         );
 
         // Live /JSON| slot parsing

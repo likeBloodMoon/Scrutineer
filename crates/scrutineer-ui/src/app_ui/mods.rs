@@ -658,20 +658,20 @@ impl ScrutineerUi {
 
                     let mut action_clicked = false;
                     let inner = card_rect.shrink2(Vec2::new(Spacing::MD, Spacing::SM));
-                    let mut row_ui = ui.new_child(
-                        egui::UiBuilder::new()
-                            .max_rect(inner)
-                            .layout(Layout::left_to_right(Align::Center)),
-                    );
-
-                    // 16:9 thumbnail
                     let thumb_h = inner.height().min(56.0);
                     let thumb_w = (thumb_h * 16.0 / 9.0).round();
-                    let (thumb_rect, _) =
-                        row_ui.allocate_exact_size(Vec2::new(thumb_w, thumb_h), Sense::hover());
+                    let actions_w = 186.0;
+                    let gap = Spacing::MD;
+                    let mid_w = (inner.width() - thumb_w - actions_w - gap * 2.0).max(80.0);
+
+                    // 16:9 thumbnail (fixed left rect)
+                    let thumb_rect = egui::Rect::from_min_size(
+                        egui::Pos2::new(inner.left(), inner.center().y - thumb_h * 0.5),
+                        Vec2::new(thumb_w, thumb_h),
+                    );
                     let tex = row.preview.and_then(&mut *get_thumb);
                     paint_image_or_placeholder(
-                        &mut row_ui,
+                        ui,
                         p,
                         motion,
                         Id::new(("mod_thumb", row.kind as u8, row.id)),
@@ -680,66 +680,92 @@ impl ScrutineerUi {
                         tex.as_ref(),
                     );
 
-                    row_ui.add_space(Spacing::MD);
-
-                    // Title + pills + metadata
+                    // Title + pills + metadata (strictly bounded & truncated)
                     let meta_color = if is_selected {
                         p.text_secondary
                     } else {
                         p.text_muted
                     };
-                    row_ui.vertical(|ui| {
-                        ui.horizontal(|ui| {
-                            ui.label(
+                    let mid_rect = egui::Rect::from_min_size(
+                        egui::Pos2::new(thumb_rect.right() + gap, inner.top()),
+                        Vec2::new(mid_w, inner.height()),
+                    );
+                    let mut mid_ui = ui.new_child(
+                        egui::UiBuilder::new()
+                            .max_rect(mid_rect)
+                            .layout(Layout::top_down(Align::LEFT)),
+                    );
+                    mid_ui.set_clip_rect(mid_rect);
+                    mid_ui.add_space(4.0);
+                    mid_ui.horizontal(|ui| {
+                        ui.add(
+                            egui::Label::new(
                                 RichText::new(row.name)
                                     .font(FontId::new(TypeScale::BODY, semibold_family()))
                                     .color(p.text_primary),
-                            );
-                            mod_kind_pill(ui, p, row.kind.label(), false);
-                            if row.official {
-                                mod_kind_pill(ui, p, "Kunos", true);
-                            }
-                        });
-                        ui.add_space(2.0);
-                        ui.horizontal(|ui| {
-                            if !row.subtitle.is_empty() {
-                                ui.label(
-                                    RichText::new(&row.subtitle)
-                                        .font(TypeScale::caption())
-                                        .color(p.text_secondary),
-                                );
-                                ui.label(
-                                    RichText::new("·")
-                                        .font(TypeScale::caption())
-                                        .color(meta_color),
-                                );
-                            }
-                            ui.label(
-                                RichText::new(row.id)
-                                    .font(TypeScale::mono_caption())
-                                    .color(meta_color),
-                            );
-                        });
+                            )
+                            .truncate(),
+                        );
+                        mod_kind_pill(ui, p, row.kind.label(), false);
+                        if row.official {
+                            mod_kind_pill(ui, p, "Kunos", true);
+                        }
                     });
+                    mid_ui.add_space(3.0);
+                    let sub_line = if row.subtitle.is_empty() {
+                        row.id.to_string()
+                    } else {
+                        format!("{} · {}", row.subtitle, row.id)
+                    };
+                    mid_ui.add(
+                        egui::Label::new(
+                            RichText::new(sub_line)
+                                .font(TypeScale::caption())
+                                .color(meta_color),
+                        )
+                        .truncate(),
+                    );
 
-                    // Right-aligned actions
-                    row_ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if button(ui, p, ButtonVariant::Secondary, "Disable", true, false).clicked()
-                        {
-                            action_clicked = true;
-                            actions.push(UiAction::SetModEnabled {
-                                kind: row.kind,
-                                id: row.id.to_string(),
-                                enabled: false,
-                            });
-                        }
-                        if button(ui, p, ButtonVariant::Subtle, "Open folder", true, false)
-                            .clicked()
-                        {
-                            action_clicked = true;
-                            actions.push(UiAction::OpenFolder(row.dir.to_path_buf()));
-                        }
-                    });
+                    // Right-aligned actions (fixed right rect, never overlapped)
+                    let actions_rect = egui::Rect::from_min_size(
+                        egui::Pos2::new(inner.right() - actions_w, inner.top()),
+                        Vec2::new(actions_w, inner.height()),
+                    );
+                    let mut act_ui = ui.new_child(
+                        egui::UiBuilder::new()
+                            .max_rect(actions_rect)
+                            .layout(Layout::right_to_left(Align::Center)),
+                    );
+                    if button(
+                        &mut act_ui,
+                        p,
+                        ButtonVariant::Secondary,
+                        "Disable",
+                        true,
+                        false,
+                    )
+                    .clicked()
+                    {
+                        action_clicked = true;
+                        actions.push(UiAction::SetModEnabled {
+                            kind: row.kind,
+                            id: row.id.to_string(),
+                            enabled: false,
+                        });
+                    }
+                    if button(
+                        &mut act_ui,
+                        p,
+                        ButtonVariant::Subtle,
+                        "Open folder",
+                        true,
+                        false,
+                    )
+                    .clicked()
+                    {
+                        action_clicked = true;
+                        actions.push(UiAction::OpenFolder(row.dir.to_path_buf()));
+                    }
 
                     if card_resp.clicked() && !action_clicked {
                         self.mods_ui.selected = Some((row.kind, row.id.to_string()));

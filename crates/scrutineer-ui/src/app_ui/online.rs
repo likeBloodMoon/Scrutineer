@@ -235,7 +235,42 @@ impl ScrutineerUi {
             self.online_ui.show_all_players = false;
         }
 
-        let row_h = 54.0;
+        let row_h = 62.0;
+        let ping_col_w = 56.0;
+        let right_col_w = 218.0;
+        let col_gap = Spacing::MD;
+
+        // Subtle column header
+        ui.horizontal(|ui| {
+            ui.add_space(Spacing::MD);
+            ui.allocate_ui_with_layout(
+                Vec2::new(ping_col_w, 16.0),
+                Layout::left_to_right(Align::Center),
+                |ui| {
+                    ui.label(
+                        RichText::new("PING")
+                            .font(FontId::new(TypeScale::CAPTION, semibold_family()))
+                            .color(p.text_muted),
+                    );
+                },
+            );
+            ui.add_space(col_gap);
+            ui.label(
+                RichText::new("SERVER · TRACK")
+                    .font(FontId::new(TypeScale::CAPTION, semibold_family()))
+                    .color(p.text_muted),
+            );
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.add_space(Spacing::MD);
+                ui.label(
+                    RichText::new("PLAYERS · STATUS")
+                        .font(FontId::new(TypeScale::CAPTION, semibold_family()))
+                        .color(p.text_muted),
+                );
+            });
+        });
+        ui.add_space(Spacing::XS);
+
         ScrollArea::vertical().auto_shrink([false; 2]).show_rows(
             ui,
             row_h,
@@ -249,8 +284,15 @@ impl ScrutineerUi {
                     let is_fav = snap.favorite_servers.contains(&key);
                     let check = check_missing_content(srv, &installed_cars, &installed_tracks);
 
+                    let card_h = row_h - Spacing::SM;
+                    let avail_w = ui.available_width();
+                    let (card_rect, card_resp) =
+                        ui.allocate_exact_size(Vec2::new(avail_w, card_h), Sense::click());
+
                     let bg = if is_selected {
                         p.accent_subtle
+                    } else if card_resp.hovered() {
+                        p.bg_elevated
                     } else {
                         p.bg_surface
                     };
@@ -265,104 +307,131 @@ impl ScrutineerUi {
                         p.text_muted
                     };
 
-                    let resp = egui::Frame::NONE
-                        .fill(bg)
-                        .stroke(stroke)
-                        .corner_radius(CornerRadius::same(Radius::MD))
-                        .inner_margin(Margin::symmetric(Spacing::MD as i8, Spacing::SM as i8))
-                        .show(ui, |ui| {
-                            ui.set_height(row_h - Spacing::SM - 12.0);
-                            ui.horizontal(|ui| {
-                                // Ping
-                                let ping_str = srv
-                                    .ping_ms
-                                    .map(|ms| format!("{ms:>3} ms"))
-                                    .unwrap_or_else(|| "  —   ".into());
-                                ui.label(
-                                    RichText::new(ping_str)
-                                        .font(TypeScale::mono_caption())
-                                        .color(meta_color),
-                                );
+                    ui.painter()
+                        .rect_filled(card_rect, CornerRadius::same(Radius::MD), bg);
+                    ui.painter().rect_stroke(
+                        card_rect,
+                        CornerRadius::same(Radius::MD),
+                        stroke,
+                        egui::StrokeKind::Inside,
+                    );
 
-                                // Name & cleaned track subtitle
-                                ui.vertical(|ui| {
-                                    ui.label(
-                                        RichText::new(&srv.name)
-                                            .font(FontId::new(TypeScale::BODY, semibold_family()))
-                                            .color(p.text_primary),
-                                    );
-                                    let track_label = if srv.layout_id.is_empty() {
-                                        srv.track_id.clone()
-                                    } else {
-                                        format!("{} · {}", srv.track_id, srv.layout_id)
-                                    };
-                                    let csp_str = srv
-                                        .min_csp
-                                        .map(|v| format!("CSP {v}+"))
-                                        .unwrap_or_default();
-                                    ui.label(
-                                        RichText::new(join_meta(&[&track_label, &csp_str]))
-                                            .font(TypeScale::caption())
-                                            .color(meta_color),
-                                    );
-                                });
+                    let inner = card_rect.shrink2(Vec2::new(Spacing::MD, Spacing::SM));
+                    let mid_w =
+                        (inner.width() - ping_col_w - right_col_w - col_gap * 2.0).max(80.0);
 
-                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                    if button(
-                                        ui,
-                                        p,
-                                        ButtonVariant::Subtle,
-                                        if is_fav { "★" } else { "☆" },
-                                        true,
-                                        false,
-                                    )
-                                    .clicked()
-                                    {
-                                        actions.push(UiAction::ToggleFavoriteServer(key.clone()));
-                                    }
+                    // Left: Ping column (fixed width)
+                    let ping_rect =
+                        egui::Rect::from_min_size(inner.min, Vec2::new(ping_col_w, inner.height()));
+                    let mut ping_ui = ui.new_child(
+                        egui::UiBuilder::new()
+                            .max_rect(ping_rect)
+                            .layout(Layout::left_to_right(Align::Center)),
+                    );
+                    let ping_str = srv
+                        .ping_ms
+                        .map(|ms| format!("{ms} ms"))
+                        .unwrap_or_else(|| "—".into());
+                    ping_ui.label(
+                        RichText::new(ping_str)
+                            .font(TypeScale::mono_caption())
+                            .color(meta_color),
+                    );
 
-                                    if check.ready {
-                                        status_badge(ui, p, StatusKind::Success, "Ready");
-                                    } else {
-                                        let missing_n = check.missing_cars.len()
-                                            + usize::from(check.missing_track.is_some());
-                                        status_badge(
-                                            ui,
-                                            p,
-                                            StatusKind::Warning,
-                                            &format!("Missing {missing_n}"),
-                                        );
-                                    }
+                    // Middle: Server name + Track/CSP subtitle (strictly bounded & truncated)
+                    let mid_rect = egui::Rect::from_min_size(
+                        egui::Pos2::new(ping_rect.right() + col_gap, inner.top()),
+                        Vec2::new(mid_w, inner.height()),
+                    );
+                    let mut mid_ui = ui.new_child(
+                        egui::UiBuilder::new()
+                            .max_rect(mid_rect)
+                            .layout(Layout::top_down(Align::LEFT)),
+                    );
+                    mid_ui.set_clip_rect(mid_rect);
+                    mid_ui.add(
+                        egui::Label::new(
+                            RichText::new(&srv.name)
+                                .font(FontId::new(TypeScale::BODY, semibold_family()))
+                                .color(p.text_primary),
+                        )
+                        .truncate(),
+                    );
+                    mid_ui.add_space(2.0);
+                    let track_label = if srv.layout_id.is_empty() {
+                        srv.track_id.clone()
+                    } else {
+                        format!("{} · {}", srv.track_id, srv.layout_id)
+                    };
+                    let csp_str = srv.min_csp.map(|v| format!("CSP {v}+")).unwrap_or_default();
+                    mid_ui.add(
+                        egui::Label::new(
+                            RichText::new(join_meta(&[&track_label, &csp_str]))
+                                .font(TypeScale::caption())
+                                .color(meta_color),
+                        )
+                        .truncate(),
+                    );
 
-                                    ui.label(
-                                        RichText::new(format!(
-                                            "{}/{}",
-                                            srv.clients, srv.max_clients
-                                        ))
-                                        .font(TypeScale::mono_caption())
-                                        .color(p.text_secondary),
-                                    );
+                    // Right: PW + Players + Status badge + Favourite (fixed width, never overlapped)
+                    let right_rect = egui::Rect::from_min_size(
+                        egui::Pos2::new(inner.right() - right_col_w, inner.top()),
+                        Vec2::new(right_col_w, inner.height()),
+                    );
+                    let mut right_ui = ui.new_child(
+                        egui::UiBuilder::new()
+                            .max_rect(right_rect)
+                            .layout(Layout::right_to_left(Align::Center)),
+                    );
+                    let mut star_clicked = false;
+                    if button(
+                        &mut right_ui,
+                        p,
+                        ButtonVariant::Subtle,
+                        if is_fav { "★" } else { "☆" },
+                        true,
+                        false,
+                    )
+                    .clicked()
+                    {
+                        star_clicked = true;
+                        actions.push(UiAction::ToggleFavoriteServer(key.clone()));
+                    }
 
-                                    if srv.password {
-                                        ui.label(
-                                            RichText::new("PW")
-                                                .font(TypeScale::caption())
-                                                .color(meta_color),
-                                        );
-                                    }
-                                });
-                            });
-                        })
-                        .response
-                        .interact(Sense::click());
+                    if check.ready {
+                        status_badge(&mut right_ui, p, StatusKind::Success, "Ready");
+                    } else {
+                        let missing_n =
+                            check.missing_cars.len() + usize::from(check.missing_track.is_some());
+                        status_badge(
+                            &mut right_ui,
+                            p,
+                            StatusKind::Warning,
+                            &format!("Missing {missing_n}"),
+                        );
+                    }
 
-                    if resp.clicked() {
+                    right_ui.label(
+                        RichText::new(format!("{}/{}", srv.clients, srv.max_clients))
+                            .font(TypeScale::mono_caption())
+                            .color(p.text_secondary),
+                    );
+
+                    if srv.password {
+                        right_ui.label(
+                            RichText::new("PW")
+                                .font(TypeScale::caption())
+                                .color(meta_color),
+                        );
+                    }
+
+                    if card_resp.clicked() && !star_clicked {
                         self.online_ui.selected_key = Some(key);
                         self.online_ui.selected_car_id = None;
                         self.online_ui.show_all_cars = false;
                         self.online_ui.show_all_players = false;
                     }
-                    ui.add_space(Spacing::XS);
+                    ui.add_space(Spacing::SM);
                 }
             },
         );
@@ -721,71 +790,109 @@ impl ScrutineerUi {
                     Stroke::new(1.0, p.border_subtle)
                 };
 
-                let resp = egui::Frame::NONE
-                    .fill(card_bg)
-                    .stroke(card_stroke)
-                    .corner_radius(CornerRadius::same(Radius::MD))
-                    .inner_margin(Margin::symmetric(8, 6))
-                    .show(ui, |ui| {
-                        ui.horizontal(|ui| {
-                            let (trect, _) =
-                                ui.allocate_exact_size(Vec2::new(64.0, 36.0), Sense::hover());
-                            let ctex = car_obj
-                                .and_then(|c| c.preview.as_deref())
-                                .and_then(&mut *get_thumb);
-                            paint_image_or_placeholder(
-                                ui,
-                                p,
-                                motion,
-                                Id::new(("online_car", &key, cid)),
-                                trect,
-                                CornerRadius::same(Radius::SM),
-                                ctex.as_ref(),
-                            );
-                            ui.add_space(Spacing::SM);
-                            ui.vertical(|ui| {
-                                ui.label(
-                                    RichText::new(car_obj.map(|c| c.name.as_str()).unwrap_or(cid))
-                                        .font(FontId::new(TypeScale::BODY, semibold_family()))
-                                        .color(p.text_primary),
-                                );
-                                let slots_txt = slot_counts
-                                    .get(cid.as_str())
-                                    .map(|(free, total)| format!("{free}/{total} free"))
-                                    .unwrap_or_default();
-                                let sub = join_meta(&[cid, &slots_txt]);
-                                ui.label(RichText::new(sub).font(TypeScale::caption()).color(
-                                    if is_picked {
-                                        p.text_secondary
-                                    } else {
-                                        p.text_muted
-                                    },
-                                ));
-                            });
-                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                if !is_installed {
-                                    status_badge(ui, p, StatusKind::Warning, "Missing");
-                                } else if !is_free {
-                                    status_badge(ui, p, StatusKind::Warning, "Full");
-                                } else {
-                                    status_badge(
-                                        ui,
-                                        p,
-                                        StatusKind::Success,
-                                        if is_picked { "Selected" } else { "Available" },
-                                    );
-                                }
-                            });
-                        });
-                    })
-                    .response
-                    .interact(if is_installed && is_free {
+                let card_w = ui.available_width();
+                let (crect, cresp) = ui.allocate_exact_size(
+                    Vec2::new(card_w, 50.0),
+                    if is_installed && is_free {
                         Sense::click()
                     } else {
                         Sense::hover()
-                    });
+                    },
+                );
+                let cbg = if is_picked {
+                    p.accent_subtle
+                } else if is_installed && is_free && cresp.hovered() {
+                    p.bg_elevated
+                } else {
+                    card_bg
+                };
+                ui.painter()
+                    .rect_filled(crect, CornerRadius::same(Radius::MD), cbg);
+                ui.painter().rect_stroke(
+                    crect,
+                    CornerRadius::same(Radius::MD),
+                    card_stroke,
+                    egui::StrokeKind::Inside,
+                );
 
-                if is_installed && is_free && resp.clicked() {
+                let cinner = crect.shrink2(Vec2::new(8.0, 7.0));
+                let thumb_w = 64.0;
+                let badge_w = 96.0;
+                let gap = Spacing::SM;
+                let text_w = (cinner.width() - thumb_w - badge_w - gap * 2.0).max(60.0);
+
+                let trect =
+                    egui::Rect::from_min_size(cinner.min, Vec2::new(thumb_w, cinner.height()));
+                let ctex = car_obj
+                    .and_then(|c| c.preview.as_deref())
+                    .and_then(&mut *get_thumb);
+                paint_image_or_placeholder(
+                    ui,
+                    p,
+                    motion,
+                    Id::new(("online_car", &key, cid)),
+                    trect,
+                    CornerRadius::same(Radius::SM),
+                    ctex.as_ref(),
+                );
+
+                let text_rect = egui::Rect::from_min_size(
+                    egui::Pos2::new(trect.right() + gap, cinner.top()),
+                    Vec2::new(text_w, cinner.height()),
+                );
+                let mut text_ui = ui.new_child(
+                    egui::UiBuilder::new()
+                        .max_rect(text_rect)
+                        .layout(Layout::top_down(Align::LEFT)),
+                );
+                text_ui.set_clip_rect(text_rect);
+                text_ui.add(
+                    egui::Label::new(
+                        RichText::new(car_obj.map(|c| c.name.as_str()).unwrap_or(cid))
+                            .font(FontId::new(TypeScale::BODY, semibold_family()))
+                            .color(p.text_primary),
+                    )
+                    .truncate(),
+                );
+                let slots_txt = slot_counts
+                    .get(cid.as_str())
+                    .map(|(free, total)| format!("{free}/{total} free"))
+                    .unwrap_or_default();
+                let sub = join_meta(&[cid, &slots_txt]);
+                text_ui.add(
+                    egui::Label::new(RichText::new(sub).font(TypeScale::caption()).color(
+                        if is_picked {
+                            p.text_secondary
+                        } else {
+                            p.text_muted
+                        },
+                    ))
+                    .truncate(),
+                );
+
+                let badge_rect = egui::Rect::from_min_size(
+                    egui::Pos2::new(cinner.right() - badge_w, cinner.top()),
+                    Vec2::new(badge_w, cinner.height()),
+                );
+                let mut badge_ui = ui.new_child(
+                    egui::UiBuilder::new()
+                        .max_rect(badge_rect)
+                        .layout(Layout::right_to_left(Align::Center)),
+                );
+                if !is_installed {
+                    status_badge(&mut badge_ui, p, StatusKind::Warning, "Missing");
+                } else if !is_free {
+                    status_badge(&mut badge_ui, p, StatusKind::Warning, "Full");
+                } else {
+                    status_badge(
+                        &mut badge_ui,
+                        p,
+                        StatusKind::Success,
+                        if is_picked { "Selected" } else { "Available" },
+                    );
+                }
+
+                if is_installed && is_free && cresp.clicked() {
                     self.online_ui.selected_car_id = Some((*cid).clone());
                 }
                 ui.add_space(Spacing::XS);
