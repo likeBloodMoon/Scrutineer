@@ -236,6 +236,74 @@ fn tokenize_vdf(input: &str) -> Vec<String> {
     tokens
 }
 
+/// Detect the most recently signed-in 64-bit Steam ID from Steam's `config/loginusers.vdf`.
+/// Needed by Kunos's public AC lobby (`/lobby.ashx/list?guid=<steam64>`).
+pub fn detect_steam_id() -> Option<String> {
+    for root in steam_roots() {
+        let vdf = root.join("config").join("loginusers.vdf");
+        if let Ok(content) = std::fs::read_to_string(&vdf)
+            && let Some(id) = parse_login_users_steam_id(&content)
+        {
+            return Some(id);
+        }
+    }
+    None
+}
+
+/// Parse Steam's `config/loginusers.vdf`, preferring the entry with `"MostRecent" "1"`.
+pub fn parse_login_users_steam_id(vdf: &str) -> Option<String> {
+    let tokens = tokenize_vdf(vdf);
+    let mut depth = 0usize;
+    let mut current_id: Option<String> = None;
+    let mut current_recent = false;
+    let mut fallback: Option<String> = None;
+    let mut i = 0;
+
+    while i < tokens.len() {
+        match tokens[i].as_str() {
+            "{" => {
+                depth += 1;
+                if depth == 2
+                    && i > 0
+                    && tokens[i - 1].len() == 17
+                    && tokens[i - 1].chars().all(|c| c.is_ascii_digit())
+                {
+                    current_id = Some(tokens[i - 1].clone());
+                    current_recent = false;
+                }
+                i += 1;
+            }
+            "}" => {
+                if depth == 2
+                    && let Some(id) = current_id.take()
+                {
+                    if current_recent {
+                        return Some(id);
+                    }
+                    if fallback.is_none() {
+                        fallback = Some(id);
+                    }
+                }
+                depth = depth.saturating_sub(1);
+                i += 1;
+            }
+            key => {
+                if depth == 2
+                    && key.eq_ignore_ascii_case("MostRecent")
+                    && i + 1 < tokens.len()
+                    && tokens[i + 1] == "1"
+                {
+                    current_recent = true;
+                    i += 2;
+                    continue;
+                }
+                i += 1;
+            }
+        }
+    }
+    fallback
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -274,5 +342,29 @@ mod tests {
     fn handles_empty_or_malformed_vdf() {
         assert!(parse_library_folders("").is_empty());
         assert!(parse_library_folders("{{{ \"broken").is_empty());
+    }
+
+    #[test]
+    fn parses_most_recent_steam_id_from_loginusers_vdf() {
+        let vdf = r#"
+"users"
+{
+	"76561198000000001"
+	{
+		"AccountName"		"older"
+		"MostRecent"		"0"
+	}
+	"76561198000000002"
+	{
+		"AccountName"		"active"
+		"MostRecent"		"1"
+	}
+}
+"#;
+        assert_eq!(
+            parse_login_users_steam_id(vdf).as_deref(),
+            Some("76561198000000002")
+        );
+        assert_eq!(parse_login_users_steam_id(""), None);
     }
 }

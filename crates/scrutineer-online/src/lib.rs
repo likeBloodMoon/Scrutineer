@@ -7,10 +7,8 @@ use std::time::{Duration, Instant};
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 
-const LOBBY_URLS: [&str; 2] = [
-    "https://lobby.assettocorsa.net/lobby.ashx/list",
-    "http://93.57.10.21:50041/lobby.ashx/list",
-];
+const LOBBY_HOSTS: [&str; 2] = ["http://93.57.10.21", "https://lobby.assettocorsa.net"];
+const KUNOS_USER_AGENT: &str = "Assetto Corsa Launcher";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ServerInfo {
@@ -52,15 +50,18 @@ pub struct OnlineFetchResult {
 }
 
 /// Fetch servers from Kunos lobby, caching results locally and falling back gracefully if offline.
-pub fn fetch_servers(cache_path: Option<&Path>) -> OnlineFetchResult {
+///
+/// Kunos's lobby requires `User-Agent: Assetto Corsa Launcher` and `?guid=<steam64_id>`.
+pub fn fetch_servers(cache_path: Option<&Path>, steam_id: Option<&str>) -> OnlineFetchResult {
     let client = reqwest::blocking::Client::builder()
-        .timeout(Duration::from_secs(6))
-        .user_agent("Scrutineer/0.1")
+        .timeout(Duration::from_secs(10))
+        .user_agent(KUNOS_USER_AGENT)
         .build();
 
-    if let Ok(client) = client {
-        for url in LOBBY_URLS {
-            if let Ok(resp) = client.get(url).send()
+    if let (Ok(client), Some(guid)) = (client, steam_id.filter(|s| !s.trim().is_empty())) {
+        for host in LOBBY_HOSTS {
+            let url = format!("{host}/lobby.ashx/list?guid={}", guid.trim());
+            if let Ok(resp) = client.get(&url).send()
                 && resp.status().is_success()
                 && let Ok(body) = resp.text()
                 && let Ok(mut servers) = parse_lobby_json(&body)
@@ -99,13 +100,16 @@ pub fn fetch_servers(cache_path: Option<&Path>) -> OnlineFetchResult {
         };
     }
 
+    let notice = if steam_id.is_none() {
+        "Couldn't detect a Steam ID from Steam's loginusers.vdf (required by the Kunos lobby). Sign in to Steam, or add a server directly by IP:HTTP_PORT."
+    } else {
+        "Couldn't reach the Kunos lobby. You can still add and join any server directly by IP:HTTP_PORT."
+    };
+
     OnlineFetchResult {
         servers: Vec::new(),
         from_cache: false,
-        notice: Some(
-            "Couldn't reach the Kunos lobby. You can still add and join any server directly by IP:HTTP_PORT."
-                .into(),
-        ),
+        notice: Some(notice.into()),
     }
 }
 

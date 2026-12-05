@@ -106,8 +106,10 @@ struct DesktopApp {
     mod_rx: Option<Receiver<ModJobResult>>,
     undo_toast: Option<(String, UndoOp, Instant)>,
     /// Phase 4: Online server browser state.
+    steam_id: Option<String>,
     online_servers: Vec<ServerInfo>,
     online_loading: bool,
+    online_fetched_once: bool,
     online_notice: Option<String>,
     online_rx: Option<Receiver<OnlineJobResult>>,
 }
@@ -158,8 +160,10 @@ impl DesktopApp {
             install_error: None,
             mod_rx: None,
             undo_toast: None,
+            steam_id: scrutineer_paths::detect_steam_id(),
             online_servers: Vec::new(),
             online_loading: false,
+            online_fetched_once: false,
             online_notice: None,
             online_rx: None,
         };
@@ -427,13 +431,18 @@ impl DesktopApp {
         if self.online_loading {
             return;
         }
+        if self.steam_id.is_none() {
+            self.steam_id = scrutineer_paths::detect_steam_id();
+        }
         let (tx, rx) = mpsc::channel();
         let ctx_clone = ctx.clone();
         let cache = online_cache_path();
+        let steam_id = self.steam_id.clone();
         self.online_loading = true;
+        self.online_fetched_once = true;
         self.online_rx = Some(rx);
         thread::spawn(move || {
-            let mut res = scrutineer_online::fetch_servers(cache.as_deref());
+            let mut res = scrutineer_online::fetch_servers(cache.as_deref(), steam_id.as_deref());
             scrutineer_online::probe_pings(&mut res.servers, 80);
             let _ = tx.send(OnlineJobResult::Refreshed(res));
             ctx_clone.request_repaint();
@@ -751,6 +760,14 @@ impl eframe::App for DesktopApp {
         self.poll_mod_job(ctx);
         self.poll_online();
         self.thumbs.poll(ctx);
+
+        // Auto-fetch the Kunos lobby the first time the user opens the Online section.
+        if self.ui.section == scrutineer_ui::Section::Online
+            && !self.online_fetched_once
+            && !self.online_loading
+        {
+            self.start_online_refresh(ctx);
+        }
 
         // Auto-rescan when files in content/cars or content/tracks change on disk.
         if !self.scanning
