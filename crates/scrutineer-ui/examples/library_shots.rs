@@ -322,6 +322,8 @@ impl eframe::App for ShotApp {
             online_loading: false,
             online_notice: None,
             favorite_servers: &self.favs,
+            server_details: None,
+            server_details_loading: false,
         };
 
         let _ = self.ui.update(ctx, &snap, |path| {

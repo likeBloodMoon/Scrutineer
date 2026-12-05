@@ -623,6 +623,8 @@ impl eframe::App for ShotApp {
             online_loading: false,
             online_notice: None,
             favorite_servers: &w.user.favorite_servers,
+            server_details: None,
+            server_details_loading: false,
         };
         // Actions (launch, favourites, …) are ignored: shots never touch the game or state.
         let _ = self

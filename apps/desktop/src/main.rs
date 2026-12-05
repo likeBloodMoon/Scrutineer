@@ -13,7 +13,7 @@ use eframe::egui;
 use scrutineer_content::{Car, ScanReport, Track, scan_library, scan_library_cached};
 use scrutineer_install::{ArchivePreview, DisabledMod, ModKind, UndoOp};
 use scrutineer_launch::{DriveOutcome, DriveRequest, LaunchError, OnlineJoinRequest};
-use scrutineer_online::{OnlineFetchResult, ServerInfo};
+use scrutineer_online::{OnlineFetchResult, ServerInfo, ServerLiveDetails};
 use scrutineer_paths::AcPaths;
 use scrutineer_ui::{
     DriveStatus, Preferences, ScrutineerUi, ThemeMode, UiAction, UiSnapshot, install_fonts,
@@ -112,6 +112,9 @@ struct DesktopApp {
     online_fetched_once: bool,
     online_notice: Option<String>,
     online_rx: Option<Receiver<OnlineJobResult>>,
+    server_details: Option<ServerLiveDetails>,
+    server_details_loading: bool,
+    details_rx: Option<Receiver<ServerLiveDetails>>,
 }
 
 impl DesktopApp {
@@ -166,6 +169,9 @@ impl DesktopApp {
             online_fetched_once: false,
             online_notice: None,
             online_rx: None,
+            server_details: None,
+            server_details_loading: false,
+            details_rx: None,
         };
         app.refresh_game_info();
         let prefs = app.saved_preferences();
@@ -391,6 +397,20 @@ impl DesktopApp {
     }
 
     fn poll_online(&mut self) {
+        if let Some(rx) = &self.details_rx {
+            match rx.try_recv() {
+                Ok(details) => {
+                    self.server_details = Some(details);
+                    self.server_details_loading = false;
+                    self.details_rx = None;
+                }
+                Err(TryRecvError::Disconnected) => {
+                    self.server_details_loading = false;
+                    self.details_rx = None;
+                }
+                Err(TryRecvError::Empty) => {}
+            }
+        }
         let Some(rx) = &self.online_rx else {
             return;
         };
@@ -748,6 +768,17 @@ impl DesktopApp {
                     car_id,
                     password,
                 } => self.start_online_join(ctx, *server, car_id, password),
+                UiAction::InspectServer { ip, cport } => {
+                    let (tx, rx) = mpsc::channel();
+                    let ctx_clone = ctx.clone();
+                    self.server_details_loading = true;
+                    self.details_rx = Some(rx);
+                    thread::spawn(move || {
+                        let details = scrutineer_online::fetch_server_details(&ip, cport);
+                        let _ = tx.send(details);
+                        ctx_clone.request_repaint();
+                    });
+                }
             }
         }
     }
@@ -847,6 +878,8 @@ impl eframe::App for DesktopApp {
             online_loading: self.online_loading,
             online_notice: self.online_notice.as_deref(),
             favorite_servers: &self.user_state.favorite_servers,
+            server_details: self.server_details.as_ref(),
+            server_details_loading: self.server_details_loading,
         };
 
         let actions = self

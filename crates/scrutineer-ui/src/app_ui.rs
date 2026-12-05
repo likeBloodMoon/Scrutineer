@@ -25,7 +25,7 @@ use crate::gamepad::{GamepadInput, NavAction};
 use crate::theme::{Motion, Palette, Radius, Spacing, ThemeMode, TypeScale, apply_theme};
 use scrutineer_install::{ArchivePreview, DisabledMod, ModKind};
 use scrutineer_launch::{DriveOutcome, DriveRequest, GameFeatures, WeatherPreset};
-use scrutineer_online::ServerInfo;
+use scrutineer_online::{ServerInfo, ServerLiveDetails};
 
 mod chrome;
 mod detail;
@@ -163,6 +163,11 @@ pub enum UiAction {
         car_id: String,
         password: String,
     },
+    /// Fetch live player list and car slots from `http://<ip>:<cport>/JSON|`.
+    InspectServer {
+        ip: String,
+        cport: u16,
+    },
 }
 
 /// State of the Quick Drive game process, owned by the host.
@@ -249,6 +254,8 @@ pub struct UiSnapshot<'a> {
     pub online_loading: bool,
     pub online_notice: Option<&'a str>,
     pub favorite_servers: &'a HashSet<String>,
+    pub server_details: Option<&'a ServerLiveDetails>,
+    pub server_details_loading: bool,
 }
 
 /// Pure UI state machine — performs zero disk or network I/O.
@@ -697,10 +704,11 @@ impl ScrutineerUi {
                 });
             });
 
-        // Right detail panel on Library and Mods (Installed) screens (default 540 px, resizable, remembered)
+        // Right detail panel on Library, Mods (Installed), and Online screens
         let show_mod_detail =
             self.section == Section::Mods && self.mods_ui.tab == mods::ModsTab::Installed;
-        if self.section == Section::Library || show_mod_detail {
+        let show_online_detail = self.section == Section::Online && !snap.online_servers.is_empty();
+        if self.section == Section::Library || show_mod_detail || show_online_detail {
             let mod_sel = if show_mod_detail {
                 self.resolve_selected_mod(snap)
             } else {
@@ -722,7 +730,16 @@ impl ScrutineerUi {
                     ScrollArea::vertical()
                         .auto_shrink([false; 2])
                         .show(ui, |ui| {
-                            if show_mod_detail {
+                            if show_online_detail {
+                                self.show_online_detail(
+                                    ui,
+                                    &p,
+                                    motion,
+                                    snap,
+                                    &mut get_thumb,
+                                    &mut actions,
+                                );
+                            } else if show_mod_detail {
                                 match mod_sel {
                                     Some((ModKind::Car, idx)) => {
                                         if self.selected_car != Some(idx) {
@@ -1449,6 +1466,8 @@ mod tests {
                 online_loading: false,
                 online_notice: None,
                 favorite_servers: &self.favs,
+                server_details: None,
+                server_details_loading: false,
             };
             let mut actions = Vec::new();
             let _ = self.ctx.run(egui::RawInput::default(), |ctx| {

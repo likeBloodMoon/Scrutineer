@@ -27,6 +27,27 @@ pub struct ServerInfo {
     pub country: String,
     pub ping_ms: Option<u32>,
     pub time_left_secs: u64,
+    /// Minimum Custom Shaders Patch build encoded in `csp/<ver>/../<track>`, if present.
+    #[serde(default)]
+    pub min_csp: Option<u32>,
+}
+
+/// One car slot from a server's live `http://<ip>:<cport>/JSON|` response.
+#[derive(Debug, Clone)]
+pub struct ServerSlot {
+    pub model: String,
+    pub skin: String,
+    pub driver_name: String,
+    pub connected: bool,
+}
+
+/// Live players and car-slot availability fetched on-demand when inspecting a server.
+#[derive(Debug, Clone)]
+pub struct ServerLiveDetails {
+    pub server_key: String,
+    pub slots: Vec<ServerSlot>,
+    pub ping_ms: Option<u32>,
+    pub error: Option<String>,
 }
 
 impl ServerInfo {
@@ -142,6 +163,104 @@ pub fn probe_direct_server(ip: &str, http_port: u16) -> Result<ServerInfo, Strin
     Ok(info)
 }
 
+/// Fetch live connected players and car slots from `http://<ip>:<cport>/JSON|`.
+pub fn fetch_server_details(ip: &str, cport: u16) -> ServerLiveDetails {
+    let server_key = format!("{ip}:{cport}");
+    let client = match reqwest::blocking::Client::builder()
+        .timeout(Duration::from_secs(4))
+        .build()
+    {
+        Ok(c) => c,
+        Err(e) => {
+            return ServerLiveDetails {
+                server_key,
+                slots: Vec::new(),
+                ping_ms: None,
+                error: Some(format!("HTTP error: {e}")),
+            };
+        }
+    };
+    let url = format!("http://{ip}:{cport}/JSON|");
+    let t0 = Instant::now();
+    let resp = match client.get(&url).send() {
+        Ok(r) if r.status().is_success() => r,
+        Ok(r) => {
+            return ServerLiveDetails {
+                server_key,
+                slots: Vec::new(),
+                ping_ms: None,
+                error: Some(format!("Server returned HTTP {}", r.status().as_u16())),
+            };
+        }
+        Err(_) => {
+            return ServerLiveDetails {
+                server_key,
+                slots: Vec::new(),
+                ping_ms: None,
+                error: Some("Server didn't respond to live slot query (/JSON|).".into()),
+            };
+        }
+    };
+    let ping_ms = Some(t0.elapsed().as_millis().min(9999) as u32);
+    let body = match resp.text() {
+        Ok(b) => b,
+        Err(e) => {
+            return ServerLiveDetails {
+                server_key,
+                slots: Vec::new(),
+                ping_ms,
+                error: Some(format!("Read error: {e}")),
+            };
+        }
+    };
+    match parse_server_json_slots(&body) {
+        Ok(slots) => ServerLiveDetails {
+            server_key,
+            slots,
+            ping_ms,
+            error: None,
+        },
+        Err(e) => ServerLiveDetails {
+            server_key,
+            slots: Vec::new(),
+            ping_ms,
+            error: Some(format!("Invalid live JSON: {e}")),
+        },
+    }
+}
+
+#[derive(Deserialize)]
+struct RawServerCarsDoc {
+    #[serde(rename = "Cars", default)]
+    cars: Vec<RawServerSlot>,
+}
+
+#[derive(Deserialize)]
+struct RawServerSlot {
+    #[serde(rename = "Model", default)]
+    model: String,
+    #[serde(rename = "Skin", default)]
+    skin: String,
+    #[serde(rename = "DriverName", default)]
+    driver_name: String,
+    #[serde(rename = "IsConnected", default)]
+    is_connected: bool,
+}
+
+pub fn parse_server_json_slots(raw: &str) -> Result<Vec<ServerSlot>, serde_json::Error> {
+    let doc: RawServerCarsDoc = serde_json::from_str(raw)?;
+    Ok(doc
+        .cars
+        .into_iter()
+        .map(|s| ServerSlot {
+            model: s.model,
+            skin: s.skin,
+            driver_name: s.driver_name,
+            connected: s.is_connected,
+        })
+        .collect())
+}
+
 /// Probe TCP connect RTT in parallel across the top `limit` servers.
 pub fn probe_pings(servers: &mut [ServerInfo], limit: usize) {
     let end = servers.len().min(limit);
@@ -174,10 +293,10 @@ pub fn check_missing_content(
         .cloned()
         .collect();
 
-    let has_track = installed_tracks.contains(server.track_raw.as_str())
-        || installed_tracks.contains(server.track_id.as_str());
+    let has_track = installed_tracks.contains(server.track_id.as_str())
+        || installed_tracks.contains(server.track_raw.as_str());
     let missing_track =
-        (!has_track && !server.track_raw.is_empty()).then(|| server.track_raw.clone());
+        (!has_track && !server.track_id.is_empty()).then(|| server.track_id.clone());
 
     let ready = missing_cars.is_empty() && missing_track.is_none();
     ContentCheck {
@@ -193,6 +312,20 @@ pub fn parse_lobby_json(raw: &str) -> Result<Vec<ServerInfo>, serde_json::Error>
         .into_iter()
         .map(|r| r.into_server_info(None, None))
         .collect())
+}
+
+/// Parse AC's track string — handling both `"track-layout"` and CSP's `"csp/<ver>/../track-layout"`.
+pub fn parse_track_spec(raw: &str) -> (String, String, Option<u32>) {
+    let mut s = raw.trim();
+    let mut min_csp = None;
+    if let Some(rest) = s.strip_prefix("csp/")
+        && let Some((ver, after_ver)) = rest.split_once('/')
+    {
+        min_csp = ver.parse::<u32>().ok();
+        s = after_ver.strip_prefix("../").unwrap_or(after_ver);
+    }
+    let (track, layout) = split_track_and_layout(s);
+    (track, layout, min_csp)
 }
 
 /// Split AC's `"track-layout"` format (`ks_nordschleife-touristenfahrten`) into `(track, layout)`.
@@ -247,7 +380,7 @@ impl RawLobbyServer {
         } else {
             self.cport
         };
-        let (track_id, layout_id) = split_track_and_layout(&self.track);
+        let (track_id, layout_id, min_csp) = parse_track_spec(&self.track);
         let country = self.country.first().cloned().unwrap_or_default();
         ServerInfo {
             ip,
@@ -265,6 +398,7 @@ impl RawLobbyServer {
             country,
             ping_ms: None,
             time_left_secs: self.timeleft,
+            min_csp,
         }
     }
 }
@@ -302,5 +436,24 @@ mod tests {
         assert!(!check.ready);
         assert!(check.missing_track.is_none());
         assert_eq!(check.missing_cars, vec!["missing_mod_car"]);
+
+        // CSP track prefix `csp/<ver>/../<track>` must strip cleanly.
+        assert_eq!(
+            parse_track_spec("csp/3465/../spa"),
+            ("spa".into(), String::new(), Some(3465))
+        );
+        assert_eq!(
+            parse_track_spec("csp/2699/../la_canyons-freeroam"),
+            ("la_canyons".into(), "freeroam".into(), Some(2699))
+        );
+
+        // Live /JSON| slot parsing
+        let slots = parse_server_json_slots(
+            r#"{"Cars":[{"Model":"ks_ferrari_488_gt3","Skin":"00_red","DriverName":"Alice","IsConnected":true}]}"#,
+        )
+        .unwrap();
+        assert_eq!(slots.len(), 1);
+        assert!(slots[0].connected);
+        assert_eq!(slots[0].driver_name, "Alice");
     }
 }
