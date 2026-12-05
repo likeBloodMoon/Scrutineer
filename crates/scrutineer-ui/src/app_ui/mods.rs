@@ -39,10 +39,13 @@ pub struct ModsUiState {
     pub show_unknown_tree: bool,
     pub confirm_delete: Option<(ModKind, String)>,
     pub filter: String,
+    /// Currently inspected mod in the right-hand detail panel.
+    pub selected: Option<(ModKind, String)>,
 }
 
 struct InstalledModRow<'a> {
     kind: ModKind,
+    index: usize,
     id: &'a str,
     name: &'a str,
     subtitle: String,
@@ -52,6 +55,52 @@ struct InstalledModRow<'a> {
 }
 
 impl ScrutineerUi {
+    /// Resolve `mods_ui.selected` to a live `(ModKind, index)` in `snap.cars` / `snap.tracks`,
+    /// falling back to the first installed community mod if none is selected yet.
+    pub(super) fn resolve_selected_mod(
+        &mut self,
+        snap: &UiSnapshot<'_>,
+    ) -> Option<(ModKind, usize)> {
+        if let Some((kind, id)) = &self.mods_ui.selected {
+            let found = match kind {
+                ModKind::Car => snap
+                    .cars
+                    .iter()
+                    .position(|c| &c.id == id)
+                    .map(|i| (ModKind::Car, i)),
+                ModKind::Track => snap
+                    .tracks
+                    .iter()
+                    .position(|t| &t.id == id)
+                    .map(|i| (ModKind::Track, i)),
+                ModKind::App => None,
+            };
+            if found.is_some() {
+                return found;
+            }
+        }
+        // Fallback: pick first community car mod, else first community track mod.
+        if let Some((i, c)) = snap
+            .cars
+            .iter()
+            .enumerate()
+            .find(|(_, c)| self.mods_ui.show_official || !is_official_car(&c.id))
+        {
+            self.mods_ui.selected = Some((ModKind::Car, c.id.clone()));
+            return Some((ModKind::Car, i));
+        }
+        if let Some((i, t)) = snap
+            .tracks
+            .iter()
+            .enumerate()
+            .find(|(_, t)| self.mods_ui.show_official || !is_official_track(&t.id))
+        {
+            self.mods_ui.selected = Some((ModKind::Track, t.id.clone()));
+            return Some((ModKind::Track, i));
+        }
+        self.mods_ui.selected = None;
+        None
+    }
     pub(super) fn show_mods<'a, F>(
         &mut self,
         ui: &mut Ui,
@@ -477,7 +526,7 @@ impl ScrutineerUi {
 
         let mut rows: Vec<InstalledModRow<'a>> = Vec::new();
         if show_cars {
-            for c in snap.cars {
+            for (index, c) in snap.cars.iter().enumerate() {
                 let official = is_official_car(&c.id);
                 if official && !self.mods_ui.show_official {
                     continue;
@@ -490,9 +539,17 @@ impl ScrutineerUi {
                 {
                     continue;
                 }
-                let subtitle = join_meta(&[&c.brand, &c.class, &c.author]);
+                let skins_str = if c.skins.len() == 1 {
+                    "1 skin".to_string()
+                } else if !c.skins.is_empty() {
+                    format!("{} skins", c.skins.len())
+                } else {
+                    String::new()
+                };
+                let subtitle = join_meta(&[&c.brand, &c.class, &skins_str]);
                 rows.push(InstalledModRow {
                     kind: ModKind::Car,
+                    index,
                     id: &c.id,
                     name: &c.name,
                     subtitle,
@@ -503,7 +560,7 @@ impl ScrutineerUi {
             }
         }
         if show_tracks {
-            for t in snap.tracks {
+            for (index, t) in snap.tracks.iter().enumerate() {
                 let official = is_official_track(&t.id);
                 if official && !self.mods_ui.show_official {
                     continue;
@@ -517,12 +574,15 @@ impl ScrutineerUi {
                 }
                 let layouts_str = if t.layouts.len() > 1 {
                     format!("{} layouts", t.layouts.len())
+                } else if t.layouts.len() == 1 {
+                    "1 layout".to_string()
                 } else {
                     String::new()
                 };
-                let subtitle = join_meta(&[&t.country, &t.city, &layouts_str]);
+                let subtitle = join_meta(&[&t.country, &layouts_str]);
                 rows.push(InstalledModRow {
                     kind: ModKind::Track,
+                    index,
                     id: &t.id,
                     name: &t.name,
                     subtitle,
@@ -567,21 +627,36 @@ impl ScrutineerUi {
                     let row = &rows[i];
                     let card_h = row_h - Spacing::SM;
                     let avail_w = ui.available_width();
-                    let (card_rect, _) =
-                        ui.allocate_exact_size(Vec2::new(avail_w, card_h), Sense::hover());
+                    let is_selected = self
+                        .mods_ui
+                        .selected
+                        .as_ref()
+                        .is_some_and(|(k, id)| *k == row.kind && id == row.id);
+                    let (card_rect, card_resp) =
+                        ui.allocate_exact_size(Vec2::new(avail_w, card_h), Sense::click());
 
-                    ui.painter().rect_filled(
-                        card_rect,
-                        CornerRadius::same(Radius::LG),
-                        p.bg_surface,
-                    );
+                    let bg = if is_selected {
+                        p.accent_subtle
+                    } else if card_resp.hovered() {
+                        p.bg_elevated
+                    } else {
+                        p.bg_surface
+                    };
+                    let stroke = if is_selected {
+                        Stroke::new(1.5, p.focus_ring)
+                    } else {
+                        Stroke::new(1.0, p.border_subtle)
+                    };
+                    ui.painter()
+                        .rect_filled(card_rect, CornerRadius::same(Radius::LG), bg);
                     ui.painter().rect_stroke(
                         card_rect,
                         CornerRadius::same(Radius::LG),
-                        Stroke::new(1.0, p.border_subtle),
+                        stroke,
                         egui::StrokeKind::Inside,
                     );
 
+                    let mut action_clicked = false;
                     let inner = card_rect.shrink2(Vec2::new(Spacing::MD, Spacing::SM));
                     let mut row_ui = ui.new_child(
                         egui::UiBuilder::new()
@@ -608,6 +683,11 @@ impl ScrutineerUi {
                     row_ui.add_space(Spacing::MD);
 
                     // Title + pills + metadata
+                    let meta_color = if is_selected {
+                        p.text_secondary
+                    } else {
+                        p.text_muted
+                    };
                     row_ui.vertical(|ui| {
                         ui.horizontal(|ui| {
                             ui.label(
@@ -631,13 +711,13 @@ impl ScrutineerUi {
                                 ui.label(
                                     RichText::new("·")
                                         .font(TypeScale::caption())
-                                        .color(p.text_muted),
+                                        .color(meta_color),
                                 );
                             }
                             ui.label(
                                 RichText::new(row.id)
                                     .font(TypeScale::mono_caption())
-                                    .color(p.text_muted),
+                                    .color(meta_color),
                             );
                         });
                     });
@@ -646,6 +726,7 @@ impl ScrutineerUi {
                     row_ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if button(ui, p, ButtonVariant::Secondary, "Disable", true, false).clicked()
                         {
+                            action_clicked = true;
                             actions.push(UiAction::SetModEnabled {
                                 kind: row.kind,
                                 id: row.id.to_string(),
@@ -655,9 +736,28 @@ impl ScrutineerUi {
                         if button(ui, p, ButtonVariant::Subtle, "Open folder", true, false)
                             .clicked()
                         {
+                            action_clicked = true;
                             actions.push(UiAction::OpenFolder(row.dir.to_path_buf()));
                         }
                     });
+
+                    if card_resp.clicked() && !action_clicked {
+                        self.mods_ui.selected = Some((row.kind, row.id.to_string()));
+                        match row.kind {
+                            ModKind::Car => {
+                                self.selected_car = Some(row.index);
+                                self.selected_skin = 0;
+                                self.show_all_skins = false;
+                                self.expand_description = false;
+                            }
+                            ModKind::Track => {
+                                self.selected_track = Some(row.index);
+                                self.selected_layout = 0;
+                                self.expand_description = false;
+                            }
+                            ModKind::App => {}
+                        }
+                    }
                 }
             },
         );

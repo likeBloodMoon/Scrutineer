@@ -697,8 +697,15 @@ impl ScrutineerUi {
                 });
             });
 
-        // Right detail panel on Library screen (default 540 px, user-resizable, remembered)
-        if self.section == Section::Library {
+        // Right detail panel on Library and Mods (Installed) screens (default 540 px, resizable, remembered)
+        let show_mod_detail =
+            self.section == Section::Mods && self.mods_ui.tab == mods::ModsTab::Installed;
+        if self.section == Section::Library || show_mod_detail {
+            let mod_sel = if show_mod_detail {
+                self.resolve_selected_mod(snap)
+            } else {
+                None
+            };
             let default_w = snap.detail_panel_width.unwrap_or(540.0).clamp(360.0, 720.0);
             let panel_resp = egui::SidePanel::right("library_detail_panel")
                 .resizable(true)
@@ -714,23 +721,70 @@ impl ScrutineerUi {
                 .show(ctx, |ui| {
                     ScrollArea::vertical()
                         .auto_shrink([false; 2])
-                        .show(ui, |ui| match self.library_tab {
-                            LibraryTab::Cars => self.show_car_detail(
-                                ui,
-                                &p,
-                                motion,
-                                snap,
-                                &mut get_thumb,
-                                &mut actions,
-                            ),
-                            LibraryTab::Tracks => self.show_track_detail(
-                                ui,
-                                &p,
-                                motion,
-                                snap,
-                                &mut get_thumb,
-                                &mut actions,
-                            ),
+                        .show(ui, |ui| {
+                            if show_mod_detail {
+                                match mod_sel {
+                                    Some((ModKind::Car, idx)) => {
+                                        if self.selected_car != Some(idx) {
+                                            self.selected_car = Some(idx);
+                                            self.selected_skin = 0;
+                                            self.show_all_skins = false;
+                                            self.expand_description = false;
+                                        }
+                                        self.show_car_detail(
+                                            ui,
+                                            &p,
+                                            motion,
+                                            snap,
+                                            &mut get_thumb,
+                                            &mut actions,
+                                        );
+                                    }
+                                    Some((ModKind::Track, idx)) => {
+                                        if self.selected_track != Some(idx) {
+                                            self.selected_track = Some(idx);
+                                            self.selected_layout = 0;
+                                            self.expand_description = false;
+                                        }
+                                        self.show_track_detail(
+                                            ui,
+                                            &p,
+                                            motion,
+                                            snap,
+                                            &mut get_thumb,
+                                            &mut actions,
+                                        );
+                                    }
+                                    _ => {
+                                        let _ = empty_state(
+                                            ui,
+                                            &p,
+                                            "No mod selected",
+                                            "Click any installed mod on the left to inspect its skins, layouts, and specs.",
+                                            None,
+                                        );
+                                    }
+                                }
+                            } else {
+                                match self.library_tab {
+                                    LibraryTab::Cars => self.show_car_detail(
+                                        ui,
+                                        &p,
+                                        motion,
+                                        snap,
+                                        &mut get_thumb,
+                                        &mut actions,
+                                    ),
+                                    LibraryTab::Tracks => self.show_track_detail(
+                                        ui,
+                                        &p,
+                                        motion,
+                                        snap,
+                                        &mut get_thumb,
+                                        &mut actions,
+                                    ),
+                                }
+                            }
                         });
                 });
             let actual_w = panel_resp.response.rect.width();
@@ -1029,10 +1083,19 @@ impl ScrutineerUi {
                     ViewMode::List => ViewMode::Grid,
                 };
             }
-            // Left/Right cycles skins on the selected car in Library.
+            // Left/Right cycles skins on the selected car (Library or Mods) or layouts on a track mod.
+            let inspecting_car = (self.section == Section::Library
+                && self.library_tab == LibraryTab::Cars)
+                || (self.section == Section::Mods
+                    && self.mods_ui.tab == mods::ModsTab::Installed
+                    && matches!(self.mods_ui.selected, Some((ModKind::Car, _))));
+            let inspecting_track = (self.section == Section::Library
+                && self.library_tab == LibraryTab::Tracks)
+                || (self.section == Section::Mods
+                    && self.mods_ui.tab == mods::ModsTab::Installed
+                    && matches!(self.mods_ui.selected, Some((ModKind::Track, _))));
             if !picker_open
-                && self.section == Section::Library
-                && self.library_tab == LibraryTab::Cars
+                && inspecting_car
                 && let Some(car) = self.selected_car.and_then(|i| snap.cars.get(i))
                 && !car.skins.is_empty()
             {
@@ -1041,6 +1104,17 @@ impl ScrutineerUi {
                 } else if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::ArrowLeft)) {
                     self.selected_skin =
                         (self.selected_skin + car.skins.len() - 1) % car.skins.len();
+                }
+            } else if !picker_open
+                && inspecting_track
+                && let Some(track) = self.selected_track.and_then(|i| snap.tracks.get(i))
+                && track.layouts.len() > 1
+            {
+                if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::ArrowRight)) {
+                    self.selected_layout = (self.selected_layout + 1) % track.layouts.len();
+                } else if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::ArrowLeft)) {
+                    self.selected_layout =
+                        (self.selected_layout + track.layouts.len() - 1) % track.layouts.len();
                 }
             }
             for (k, sec) in [
