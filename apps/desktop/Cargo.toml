@@ -8,6 +8,8 @@ license.workspace = true
 eframe.workspace = true
 image.workspace = true
 scrutineer-content = { path = "../../crates/scrutineer-content" }
+scrutineer-launch = { path = "../../crates/scrutineer-launch" }
 scrutineer-paths = { path = "../../crates/scrutineer-paths" }
+scrutineer-ui = { path = "../../crates/scrutineer-ui" }
 serde.workspace = true
 serde_json.workspace = true

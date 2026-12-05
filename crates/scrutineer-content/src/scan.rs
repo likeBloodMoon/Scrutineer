@@ -77,16 +77,17 @@ fn finish_report(
         tracks,
         warnings,
         elapsed: start.elapsed(),
+        cache_hits: 0,
     }
 }
 
-fn cmp_ignore_ascii_case(a: &str, b: &str) -> std::cmp::Ordering {
+pub(crate) fn cmp_ignore_ascii_case(a: &str, b: &str) -> std::cmp::Ordering {
     a.bytes()
         .map(|c| c.to_ascii_lowercase())
         .cmp(b.bytes().map(|c| c.to_ascii_lowercase()))
 }
 
-fn list_subdirs(dir: &Path) -> Vec<PathBuf> {
+pub(crate) fn list_subdirs(dir: &Path) -> Vec<PathBuf> {
     let Ok(entries) = fs::read_dir(dir) else {
         return Vec::new();
     };
@@ -97,10 +98,11 @@ fn list_subdirs(dir: &Path) -> Vec<PathBuf> {
         .collect()
 }
 
-fn scan_car(car_dir: &Path) -> Result<Car, String> {
+pub(crate) fn scan_car(car_dir: &Path) -> Result<Car, String> {
     let id = file_name_string(car_dir);
-    let ui_json_path = car_dir.join("ui").join("ui_car.json");
-    let raw = fs::read_to_string(&ui_json_path)
+    let ui_dir = car_dir.join("ui");
+    let ui_json_path = ui_dir.join("ui_car.json");
+    let raw = read_text(&ui_json_path)
         .map_err(|e| format!("car '{id}': cannot read ui/ui_car.json ({e})"))?;
     let meta: RawUiCar =
         parse_lenient(&raw).map_err(|e| format!("car '{id}': invalid ui/ui_car.json ({e})"))?;
@@ -109,7 +111,8 @@ fn scan_car(car_dir: &Path) -> Result<Car, String> {
     let preview = skins
         .iter()
         .find_map(|s| s.preview.clone())
-        .or_else(|| first_existing(&car_dir.join("ui"), &["preview.jpg", "preview.png"]));
+        .or_else(|| first_existing(&ui_dir, &["preview.jpg", "preview.png"]));
+    let badge = first_existing(&ui_dir, &["badge.png"]);
 
     let name = non_empty(meta.name).unwrap_or_else(|| id.clone());
     let brand = meta.brand.unwrap_or_default().trim().to_string();
@@ -145,6 +148,7 @@ fn scan_car(car_dir: &Path) -> Result<Car, String> {
         torque_curve: meta.torque_curve,
         skins,
         preview,
+        badge,
         search_text,
     })
 }
@@ -156,10 +160,10 @@ fn scan_skins(skins_dir: &Path) -> Vec<Skin> {
     dirs.into_iter()
         .map(|dir| {
             let id = file_name_string(&dir);
-            let name = fs::read_to_string(dir.join("ui_skin.json"))
+            let name = read_text(&dir.join("ui_skin.json"))
                 .ok()
                 .and_then(|raw| parse_lenient::<RawUiSkin>(&raw).ok())
-                .and_then(|s| non_empty(s.skinname))
+                .and_then(|s| format_skin_label(s.skinname, s.number))
                 .unwrap_or_else(|| id.clone());
             let preview = first_existing(&dir, &["preview.jpg", "preview.png"]);
             Skin { id, name, preview }
@@ -167,7 +171,7 @@ fn scan_skins(skins_dir: &Path) -> Vec<Skin> {
         .collect()
 }
 
-fn scan_track(track_dir: &Path) -> Result<Track, String> {
+pub(crate) fn scan_track(track_dir: &Path) -> Result<Track, String> {
     let id = file_name_string(track_dir);
     let ui_dir = track_dir.join("ui");
     let root_json = ui_dir.join("ui_track.json");
@@ -184,7 +188,7 @@ fn scan_track(track_dir: &Path) -> Result<Track, String> {
             continue;
         }
         let lid = file_name_string(&ldir);
-        if let Ok(raw) = fs::read_to_string(&ljson)
+        if let Ok(raw) = read_text(&ljson)
             && let Ok(meta) = parse_lenient::<RawUiTrack>(&raw)
         {
             let lname = non_empty(meta.name.clone()).unwrap_or_else(|| lid.clone());
@@ -208,13 +212,19 @@ fn scan_track(track_dir: &Path) -> Result<Track, String> {
         }
     }
 
+    // A broken root `ui_track.json` is not fatal when at least one layout parsed.
     let root_meta = if root_json.is_file() {
-        let raw = fs::read_to_string(&root_json)
-            .map_err(|e| format!("track '{id}': cannot read ui/ui_track.json ({e})"))?;
-        Some(
-            parse_lenient::<RawUiTrack>(&raw)
-                .map_err(|e| format!("track '{id}': invalid ui/ui_track.json ({e})"))?,
-        )
+        let parsed = read_text(&root_json)
+            .map_err(|e| format!("track '{id}': cannot read ui/ui_track.json ({e})"))
+            .and_then(|raw| {
+                parse_lenient::<RawUiTrack>(&raw)
+                    .map_err(|e| format!("track '{id}': invalid ui/ui_track.json ({e})"))
+            });
+        match parsed {
+            Ok(meta) => Some(meta),
+            Err(e) if first_layout_meta.is_none() => return Err(e),
+            Err(_) => None,
+        }
     } else {
         None
     };
@@ -274,20 +284,63 @@ fn non_empty(opt: Option<String>) -> Option<String> {
 }
 
 /// Extract the first decimal number from strings like `"520 bhp"`, `"1,240kg"`, `"5.891 km"`.
+///
+/// A `,` or space followed by exactly three digits is a thousands separator
+/// (`"1,250"`, `"5 891"`); any other comma is a decimal comma (`"5,8 km"`).
 fn parse_first_number(s: &str) -> Option<f32> {
-    let mut started = false;
+    let chars: Vec<char> = s.chars().collect();
     let mut buf = String::new();
-    for c in s.chars() {
-        if c.is_ascii_digit() || (c == '.' && started) {
-            started = true;
+    let mut seen_dot = false;
+    for (i, &c) in chars.iter().enumerate() {
+        let started = !buf.is_empty();
+        if c.is_ascii_digit() {
             buf.push(c);
+        } else if c == '.' && started && !seen_dot {
+            seen_dot = true;
+            buf.push('.');
         } else if (c == ',' || c == ' ') && started {
-            // Skip thousands separators like "1,250" or "5 891".
+            let digits = chars[i + 1..]
+                .iter()
+                .take_while(|d| d.is_ascii_digit())
+                .count();
+            if digits == 3 && !seen_dot {
+                // Thousands separator: skip it.
+            } else if c == ',' && digits > 0 && !seen_dot {
+                seen_dot = true;
+                buf.push('.');
+            } else {
+                break;
+            }
         } else if started {
             break;
         }
     }
     buf.parse::<f32>().ok()
+}
+
+/// Read a text file, decoding it as Windows-1252 when it is not valid UTF-8
+/// (common in older hand-edited mod files).
+pub(crate) fn read_text(path: &Path) -> std::io::Result<String> {
+    let bytes = fs::read(path)?;
+    Ok(match String::from_utf8(bytes) {
+        Ok(s) => s,
+        Err(e) => decode_cp1252(e.as_bytes()),
+    })
+}
+
+fn decode_cp1252(bytes: &[u8]) -> String {
+    const HIGH: [char; 32] = [
+        '€', '\u{81}', '‚', 'ƒ', '„', '…', '†', '‡', 'ˆ', '‰', 'Š', '‹', 'Œ', '\u{8d}', 'Ž',
+        '\u{8f}', '\u{90}', '‘', '’', '“', '”', '•', '–', '—', '˜', '™', 'š', '›', 'œ', '\u{9d}',
+        'ž', 'Ÿ',
+    ];
+    bytes
+        .iter()
+        .map(|&b| match b {
+            0x80..=0x9F => HIGH[usize::from(b - 0x80)],
+            _ => char::from(b),
+        })
+        .collect()
 }
 
 fn parse_length_meters(s: &str) -> Option<f32> {
@@ -445,10 +498,23 @@ impl From<RawCarSpecs> for CarSpecs {
     }
 }
 
+fn format_skin_label(skinname: Option<String>, number: Option<String>) -> Option<String> {
+    let name = non_empty(skinname);
+    let num = non_empty(number);
+    match (name, num) {
+        (Some(n), Some(no)) if !n.contains(&no) => Some(format!("#{no} {n}")),
+        (Some(n), _) => Some(n),
+        (None, Some(no)) => Some(format!("#{no}")),
+        (None, None) => None,
+    }
+}
+
 #[derive(Deserialize)]
 struct RawUiSkin {
     #[serde(default, deserialize_with = "opt_string_or_scalar")]
     skinname: Option<String>,
+    #[serde(default, deserialize_with = "opt_string_or_scalar")]
+    number: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -531,6 +597,51 @@ line2","tags":["gt3",],}"#,
 
         assert_eq!(report.warnings.len(), 1);
         assert!(report.warnings[0].contains("broken_car"));
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn parses_numbers_with_separators_and_decimal_commas() {
+        assert_eq!(parse_first_number("520 bhp"), Some(520.0));
+        assert_eq!(parse_first_number("1,240kg"), Some(1240.0));
+        assert_eq!(parse_first_number("5 891 m"), Some(5891.0));
+        assert_eq!(parse_first_number("5.891 km"), Some(5.891));
+        assert_eq!(parse_first_number("5,8 km"), Some(5.8));
+        assert_eq!(parse_first_number("approx. 300hp"), Some(300.0));
+        assert_eq!(parse_first_number("n/a"), None);
+        assert_eq!(parse_length_meters("5,8 km"), Some(5800.0));
+        assert_eq!(parse_length_meters("7.004 km"), Some(7004.0));
+    }
+
+    #[test]
+    fn decodes_windows_1252_files() {
+        assert_eq!(decode_cp1252(b"Citro\xebn \x80"), "Citroën €");
+    }
+
+    #[test]
+    fn broken_root_track_json_falls_back_to_layouts() {
+        let unique = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("scrutineer_track_test_{unique}"));
+        let ui = root.join("content/tracks/nords/ui");
+        fs::create_dir_all(ui.join("gp")).unwrap();
+        fs::create_dir_all(root.join("content/cars")).unwrap();
+        fs::write(ui.join("ui_track.json"), "{ broken").unwrap();
+        // Windows-1252 encoded "ü" (0xFC).
+        fs::write(
+            ui.join("gp/ui_track.json"),
+            b"{\"name\":\"N\xfcrburgring GP\"}",
+        )
+        .unwrap();
+
+        let paths = AcPaths::from_install_dir(root.clone()).unwrap();
+        let report = scan_library(&paths);
+        assert!(report.warnings.is_empty(), "{:?}", report.warnings);
+        assert_eq!(report.tracks.len(), 1);
+        assert_eq!(report.tracks[0].name, "Nürburgring GP");
 
         let _ = fs::remove_dir_all(&root);
     }

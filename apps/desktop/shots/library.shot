@@ -1,0 +1,6 @@
+# Library grid.
+section library
+size 1280 800
+shot 1280_dark
+theme light
+shot 1280_light

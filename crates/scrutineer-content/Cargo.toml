@@ -7,6 +7,7 @@ license.workspace = true
 [dependencies]
 nucleo-matcher.workspace = true
 rayon.workspace = true
+rusqlite.workspace = true
 scrutineer-paths = { path = "../scrutineer-paths" }
 serde.workspace = true
 serde_json.workspace = true

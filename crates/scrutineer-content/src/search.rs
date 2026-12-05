@@ -3,7 +3,7 @@ use std::collections::HashSet;
 use nucleo_matcher::pattern::{CaseMatching, Normalization, Pattern};
 use nucleo_matcher::{Config, Matcher, Utf32Str};
 
-use crate::model::{Car, Track};
+use crate::model::Track;
 
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
 pub enum CarSort {
@@ -63,15 +63,6 @@ impl TrackSort {
 }
 
 #[derive(Default)]
-pub struct CarFilter<'a> {
-    pub query: &'a str,
-    pub brand: Option<&'a str>,
-    pub class: Option<&'a str>,
-    pub favorites: Option<&'a HashSet<String>>,
-    pub sort: CarSort,
-}
-
-#[derive(Default)]
 pub struct TrackFilter<'a> {
     pub query: &'a str,
     pub country: Option<&'a str>,
@@ -99,47 +90,26 @@ impl SearchEngine {
         }
     }
 
-    pub fn filter_cars(&mut self, cars: &[Car], filter: &CarFilter<'_>) -> Vec<usize> {
-        let query = filter.query.trim();
-        let pattern = (!query.is_empty())
-            .then(|| Pattern::parse(query, CaseMatching::Ignore, Normalization::Smart));
-
-        let mut scored: Vec<(usize, u32)> = Vec::with_capacity(cars.len());
-        for (idx, car) in cars.iter().enumerate() {
-            if let Some(favs) = filter.favorites
-                && !favs.contains(&car.id)
+    /// Fuzzy-rank arbitrary haystacks, best match first. Empty query keeps input order.
+    pub fn rank<'s>(
+        &mut self,
+        query: &str,
+        haystacks: impl Iterator<Item = &'s str>,
+    ) -> Vec<usize> {
+        let query = query.trim();
+        if query.is_empty() {
+            return haystacks.enumerate().map(|(i, _)| i).collect();
+        }
+        let pattern = Pattern::parse(query, CaseMatching::Ignore, Normalization::Smart);
+        let mut scored: Vec<(usize, u32)> = Vec::new();
+        for (idx, hay) in haystacks.enumerate() {
+            self.buf.clear();
+            if let Some(score) = pattern.score(Utf32Str::new(hay, &mut self.buf), &mut self.matcher)
             {
-                continue;
-            }
-            if let Some(brand) = filter.brand
-                && !car.brand.eq_ignore_ascii_case(brand)
-            {
-                continue;
-            }
-            if let Some(class) = filter.class
-                && !car.class.eq_ignore_ascii_case(class)
-            {
-                continue;
-            }
-
-            match &pattern {
-                Some(pat) => {
-                    self.buf.clear();
-                    let haystack = Utf32Str::new(&car.search_text, &mut self.buf);
-                    if let Some(score) = pat.score(haystack, &mut self.matcher) {
-                        scored.push((idx, score));
-                    }
-                }
-                None => scored.push((idx, 0)),
+                scored.push((idx, score));
             }
         }
-
-        if pattern.is_some() {
-            scored.sort_unstable_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
-        } else {
-            sort_cars(&mut scored, cars, filter.sort);
-        }
-
+        scored.sort_unstable_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
         scored.into_iter().map(|(idx, _)| idx).collect()
     }
 
@@ -182,33 +152,6 @@ impl SearchEngine {
     }
 }
 
-fn sort_cars(scored: &mut [(usize, u32)], cars: &[Car], sort: CarSort) {
-    match sort {
-        CarSort::Name => {}
-        CarSort::PowerDesc => scored.sort_unstable_by(|a, b| {
-            cmp_opt_f32_desc(cars[a.0].specs.bhp_num, cars[b.0].specs.bhp_num)
-                .then_with(|| a.0.cmp(&b.0))
-        }),
-        CarSort::WeightAsc => scored.sort_unstable_by(|a, b| {
-            cmp_opt_f32_asc(cars[a.0].specs.weight_num, cars[b.0].specs.weight_num)
-                .then_with(|| a.0.cmp(&b.0))
-        }),
-        CarSort::YearDesc => scored.sort_unstable_by(|a, b| {
-            cars[b.0]
-                .year_num
-                .cmp(&cars[a.0].year_num)
-                .then_with(|| a.0.cmp(&b.0))
-        }),
-        CarSort::SkinsDesc => scored.sort_unstable_by(|a, b| {
-            cars[b.0]
-                .skins
-                .len()
-                .cmp(&cars[a.0].skins.len())
-                .then_with(|| a.0.cmp(&b.0))
-        }),
-    }
-}
-
 fn sort_tracks(scored: &mut [(usize, u32)], tracks: &[Track], sort: TrackSort) {
     match sort {
         TrackSort::Name => {}
@@ -231,7 +174,7 @@ fn sort_tracks(scored: &mut [(usize, u32)], tracks: &[Track], sort: TrackSort) {
     }
 }
 
-fn cmp_opt_f32_desc(a: Option<f32>, b: Option<f32>) -> std::cmp::Ordering {
+pub(crate) fn cmp_opt_f32_desc(a: Option<f32>, b: Option<f32>) -> std::cmp::Ordering {
     match (a, b) {
         (Some(x), Some(y)) => y.total_cmp(&x),
         (Some(_), None) => std::cmp::Ordering::Less,
@@ -240,7 +183,7 @@ fn cmp_opt_f32_desc(a: Option<f32>, b: Option<f32>) -> std::cmp::Ordering {
     }
 }
 
-fn cmp_opt_f32_asc(a: Option<f32>, b: Option<f32>) -> std::cmp::Ordering {
+pub(crate) fn cmp_opt_f32_asc(a: Option<f32>, b: Option<f32>) -> std::cmp::Ordering {
     match (a, b) {
         (Some(x), Some(y)) => x.total_cmp(&y),
         (Some(_), None) => std::cmp::Ordering::Less,
@@ -252,78 +195,66 @@ fn cmp_opt_f32_asc(a: Option<f32>, b: Option<f32>) -> std::cmp::Ordering {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::CarSpecs;
     use std::path::PathBuf;
 
-    fn mock_car(id: &str, name: &str, brand: &str, class: &str, bhp: f32) -> Car {
-        Car {
+    fn mock_track(id: &str, name: &str, country: &str, length_m: f32) -> Track {
+        Track {
             id: id.into(),
             dir: PathBuf::new(),
             name: name.into(),
-            brand: brand.into(),
-            class: class.into(),
-            country: String::new(),
-            author: String::new(),
-            year: None,
-            year_num: None,
+            country: country.into(),
+            city: String::new(),
+            length: String::new(),
+            length_m: Some(length_m),
+            pitboxes: String::new(),
+            pitboxes_num: None,
             tags: Vec::new(),
             description: String::new(),
-            specs: CarSpecs {
-                bhp_num: Some(bhp),
-                ..Default::default()
-            },
-            power_curve: Vec::new(),
-            torque_curve: Vec::new(),
-            skins: Vec::new(),
+            layouts: Vec::new(),
             preview: None,
-            search_text: format!("{name} {brand} {class} {id}"),
+            outline: None,
+            search_text: format!("{name} {country} {id}"),
         }
     }
 
     #[test]
-    fn fuzzy_search_facets_and_sort_work() {
-        let cars = vec![
-            mock_car(
-                "abarth500",
-                "Abarth 500 EsseEsse",
-                "Abarth",
-                "street",
-                160.0,
-            ),
-            mock_car(
-                "ferrari_488_gt3",
-                "Ferrari 488 GT3",
-                "Ferrari",
-                "race",
-                550.0,
-            ),
-            mock_car(
-                "porsche_911_gt3",
-                "Porsche 911 GT3 R",
-                "Porsche",
-                "race",
-                520.0,
-            ),
+    fn track_filter_facets_sort_and_rank() {
+        let tracks = vec![
+            mock_track("imola", "Imola", "Italy", 4909.0),
+            mock_track("spa", "Spa-Francorchamps", "Belgium", 7004.0),
+            mock_track("ks_monza", "Monza", "Italy", 5793.0),
         ];
         let mut engine = SearchEngine::new();
 
-        let res = engine.filter_cars(
-            &cars,
-            &CarFilter {
-                sort: CarSort::PowerDesc,
+        let res = engine.filter_tracks(
+            &tracks,
+            &TrackFilter {
+                sort: TrackSort::LengthDesc,
                 ..Default::default()
             },
         );
         assert_eq!(res, vec![1, 2, 0]);
 
-        let favs = HashSet::from(["abarth500".to_string()]);
-        let res = engine.filter_cars(
-            &cars,
-            &CarFilter {
+        let res = engine.filter_tracks(
+            &tracks,
+            &TrackFilter {
+                country: Some("italy"),
+                ..Default::default()
+            },
+        );
+        assert_eq!(res, vec![0, 2]);
+
+        let favs = HashSet::from(["spa".to_string()]);
+        let res = engine.filter_tracks(
+            &tracks,
+            &TrackFilter {
                 favorites: Some(&favs),
                 ..Default::default()
             },
         );
-        assert_eq!(res, vec![0]);
+        assert_eq!(res, vec![1]);
+
+        let ranked = engine.rank("monza", tracks.iter().map(|t| t.search_text.as_str()));
+        assert_eq!(ranked, vec![2]);
     }
 }

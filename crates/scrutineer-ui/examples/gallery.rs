@@ -1,7 +1,11 @@
 use std::collections::HashSet;
+use std::path::PathBuf;
 use std::time::Instant;
 
-use eframe::egui::{self, Color32, Id, Key, Margin, Modifiers, RichText, ScrollArea, Stroke, Vec2};
+use eframe::egui::{
+    self, Color32, Id, Key, Margin, Modifiers, RichText, ScrollArea, Stroke, UserData, Vec2,
+    ViewportCommand,
+};
 use nucleo_matcher::pattern::{CaseMatching, Normalization, Pattern};
 use nucleo_matcher::{Config, Matcher, Utf32Str};
 use scrutineer_ui::components::{
@@ -17,6 +21,17 @@ use scrutineer_ui::{
 const FIXTURE_CAR_COUNT: usize = 5_000;
 
 fn main() -> eframe::Result {
+    let mut args = std::env::args().skip(1);
+    let mut screenshot_dir: Option<PathBuf> = None;
+    while let Some(arg) = args.next() {
+        if arg == "--screenshot" {
+            screenshot_dir = args.next().map(PathBuf::from);
+        }
+    }
+    if let Some(dir) = &screenshot_dir {
+        let _ = std::fs::create_dir_all(dir);
+    }
+
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([1280.0, 800.0])
@@ -27,25 +42,65 @@ fn main() -> eframe::Result {
     eframe::run_native(
         "Scrutineer UI — Component Gallery (5,000 Fixture Cars)",
         options,
-        Box::new(|cc| {
+        Box::new(move |cc| {
             install_fonts(&cc.egui_ctx);
             apply_theme(&cc.egui_ctx, ThemeMode::Dark);
-            Ok(Box::new(GalleryApp::new()))
+            Ok(Box::new(GalleryApp::new(screenshot_dir)))
         }),
     )
 }
+
+#[derive(Copy, Clone)]
+struct ShotSpec {
+    filename: &'static str,
+    section: GallerySection,
+    mode: ThemeMode,
+    size: [f32; 2],
+}
+
+const SHOTS: [ShotSpec; 6] = [
+    ShotSpec {
+        filename: "components_1280x800_dark.png",
+        section: GallerySection::Components,
+        mode: ThemeMode::Dark,
+        size: [1280.0, 800.0],
+    },
+    ShotSpec {
+        filename: "components_1280x800_light.png",
+        section: GallerySection::Components,
+        mode: ThemeMode::Light,
+        size: [1280.0, 800.0],
+    },
+    ShotSpec {
+        filename: "grid5000_1280x800_dark.png",
+        section: GallerySection::Grid5000,
+        mode: ThemeMode::Dark,
+        size: [1280.0, 800.0],
+    },
+    ShotSpec {
+        filename: "grid5000_1280x800_light.png",
+        section: GallerySection::Grid5000,
+        mode: ThemeMode::Light,
+        size: [1280.0, 800.0],
+    },
+    ShotSpec {
+        filename: "grid5000_2560x1440_dark.png",
+        section: GallerySection::Grid5000,
+        mode: ThemeMode::Dark,
+        size: [2560.0, 1440.0],
+    },
+    ShotSpec {
+        filename: "grid5000_2560x1440_light.png",
+        section: GallerySection::Grid5000,
+        mode: ThemeMode::Light,
+        size: [2560.0, 1440.0],
+    },
+];
 
 #[derive(Copy, Clone, PartialEq, Eq)]
 enum GallerySection {
     Components,
     Grid5000,
-}
-
-#[derive(Copy, Clone, PartialEq, Eq)]
-enum LocaleSample {
-    English,
-    GermanExpanded,
-    LatinExtended,
 }
 
 struct FakeCar {
@@ -61,7 +116,6 @@ struct GalleryApp {
     mode: ThemeMode,
     scale: f32,
     reduce_motion: bool,
-    locale: LocaleSample,
     section: GallerySection,
     show_debug_hud: bool,
 
@@ -89,17 +143,23 @@ struct GalleryApp {
     last_frame: Instant,
     smoothed_frame_ms: f32,
     last_visible_items: usize,
+
+    // Automated --screenshot <dir> state machine
+    screenshot_dir: Option<PathBuf>,
+    shot_index: usize,
+    shot_wait_frames: u8,
+    shot_requested: bool,
 }
 
 impl GalleryApp {
-    fn new() -> Self {
+    fn new(screenshot_dir: Option<PathBuf>) -> Self {
         let cars = generate_fixture_cars(FIXTURE_CAR_COUNT);
         let filtered = (0..cars.len()).collect();
+        let reduce_motion = screenshot_dir.is_some();
         Self {
             mode: ThemeMode::Dark,
             scale: 1.0,
-            reduce_motion: false,
-            locale: LocaleSample::English,
+            reduce_motion,
             section: GallerySection::Components,
             show_debug_hud: true,
             sample_query: String::new(),
@@ -121,7 +181,58 @@ impl GalleryApp {
             last_frame: Instant::now(),
             smoothed_frame_ms: 4.0,
             last_visible_items: 0,
+            screenshot_dir,
+            shot_index: 0,
+            shot_wait_frames: 0,
+            shot_requested: false,
         }
+    }
+
+    fn step_screenshots(&mut self, ctx: &egui::Context) {
+        let Some(dir) = self.screenshot_dir.clone() else {
+            return;
+        };
+
+        // Check if a requested screenshot arrived this frame.
+        let captured = ctx.input(|i| {
+            i.events.iter().find_map(|ev| match ev {
+                egui::Event::Screenshot { image, .. } => Some(image.clone()),
+                _ => None,
+            })
+        });
+        if let Some(img) = captured
+            && let Some(spec) = SHOTS.get(self.shot_index)
+        {
+            let out = dir.join(spec.filename);
+            let _ = image::save_buffer(
+                &out,
+                img.as_raw(),
+                img.width() as u32,
+                img.height() as u32,
+                image::ColorType::Rgba8,
+            );
+            self.shot_index += 1;
+            self.shot_wait_frames = 0;
+            self.shot_requested = false;
+        }
+
+        let Some(spec) = SHOTS.get(self.shot_index) else {
+            ctx.send_viewport_cmd(ViewportCommand::Close);
+            return;
+        };
+
+        if self.shot_wait_frames == 0 {
+            self.section = spec.section;
+            self.mode = spec.mode;
+            apply_theme(ctx, spec.mode);
+            ctx.send_viewport_cmd(ViewportCommand::InnerSize(Vec2::from(spec.size)));
+        }
+        self.shot_wait_frames = self.shot_wait_frames.saturating_add(1);
+        if self.shot_wait_frames >= 4 && !self.shot_requested {
+            ctx.send_viewport_cmd(ViewportCommand::Screenshot(UserData::default()));
+            self.shot_requested = true;
+        }
+        ctx.request_repaint();
     }
 
     fn refilter(&mut self) {
@@ -156,6 +267,7 @@ impl GalleryApp {
 
 impl eframe::App for GalleryApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.step_screenshots(ctx);
         let dt_ms = self.last_frame.elapsed().as_secs_f32() * 1000.0;
         self.last_frame = Instant::now();
         self.smoothed_frame_ms = self.smoothed_frame_ms * 0.85 + dt_ms.min(100.0) * 0.15;
@@ -331,38 +443,6 @@ impl eframe::App for GalleryApp {
 
                 ui.add_space(Spacing::MD);
                 ui.label(
-                    RichText::new("LOCALE TEST")
-                        .font(TypeScale::caption())
-                        .color(p.text_muted),
-                );
-                ui.vertical(|ui| {
-                    if filter_chip(ui, &p, "EN", self.locale == LocaleSample::English).clicked() {
-                        self.locale = LocaleSample::English;
-                    }
-                    if filter_chip(
-                        ui,
-                        &p,
-                        "DE (+30% length)",
-                        self.locale == LocaleSample::GermanExpanded,
-                    )
-                    .clicked()
-                    {
-                        self.locale = LocaleSample::GermanExpanded;
-                    }
-                    if filter_chip(
-                        ui,
-                        &p,
-                        "HU / SR / DE glyphs",
-                        self.locale == LocaleSample::LatinExtended,
-                    )
-                    .clicked()
-                    {
-                        self.locale = LocaleSample::LatinExtended;
-                    }
-                });
-
-                ui.add_space(Spacing::MD);
-                ui.label(
                     RichText::new("GAMEPAD (gilrs)")
                         .font(TypeScale::caption())
                         .color(p.text_muted),
@@ -408,23 +488,11 @@ impl GalleryApp {
     fn show_components_view(&mut self, ui: &mut egui::Ui, p: &Palette, motion: Motion) {
         self.last_visible_items = 0;
 
-        let (drive_cta, disable_cta, search_hint) = match self.locale {
-            LocaleSample::English => (
-                "Drive again",
-                "Disable mod",
-                "Search cars, tracks, servers…",
-            ),
-            LocaleSample::GermanExpanded => (
-                "Erneut fahren (Schnellstart)",
-                "Modifikation deaktivieren",
-                "Fahrzeuge, Strecken, Server durchsuchen…",
-            ),
-            LocaleSample::LatinExtended => (
-                "Különleges ő/ű · Vožnja č/ć/đ",
-                "Überprüfung ä/ö/ü/ß",
-                "Árvíztűrő tükörfúrógép · Čačak · Straße",
-            ),
-        };
+        let (drive_cta, disable_cta, search_hint) = (
+            "Drive again",
+            "Disable mod",
+            "Search cars, tracks, servers…",
+        );
 
         ScrollArea::vertical().show(ui, |ui| {
             ui.label(

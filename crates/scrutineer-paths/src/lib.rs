@@ -72,6 +72,30 @@ impl AcPaths {
     }
 }
 
+/// Whether the Steam client is running (the game's Steam API needs it).
+///
+/// Steam's `ActiveProcess\pid` registry value is not cleared reliably when Steam exits,
+/// so this asks the OS for a live `steam.exe` process instead. Returns `None` when it
+/// cannot tell (non-Windows, or the query failed).
+pub fn steam_running() -> Option<bool> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let out = std::process::Command::new("tasklist")
+            .args(["/FI", "IMAGENAME eq steam.exe", "/FO", "CSV", "/NH"])
+            .creation_flags(CREATE_NO_WINDOW)
+            .output()
+            .ok()?;
+        let text = String::from_utf8_lossy(&out.stdout).to_ascii_lowercase();
+        Some(text.contains("\"steam.exe\""))
+    }
+    #[cfg(not(windows))]
+    {
+        None
+    }
+}
+
 fn steam_roots() -> Vec<PathBuf> {
     let mut roots = Vec::new();
 

@@ -1,0 +1,1320 @@
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+use egui::{
+    Align, Align2, Color32, CornerRadius, FontId, Id, Key, Layout, Margin, Modifiers, Pos2, Rect,
+    RichText, ScrollArea, Sense, Stroke, StrokeKind, TextureHandle, Ui, Vec2,
+};
+use scrutineer_content::{
+    Car, CarSort, FacetCounts, ParsedQuery, SearchEngine, SourceKind, Track, TrackFilter,
+    TrackSort, autocomplete_query, build_auto_brand_map, build_car_brands, evaluate_car_query,
+};
+
+use crate::components::{
+    ButtonVariant, StatusKind, button, callout, debug_hud, empty_state, error_state, filter_chip,
+    paint_focus_ring, search_bar, sidebar_nav_item_with, skeleton_card, status_badge, status_bar,
+};
+use crate::copy::{txt, txtf};
+use crate::filters::{
+    BrandPickerEvent, BrandPickerState, facet_chip, show_active_filter_chips,
+    show_brand_picker_popover, show_extended_filters,
+};
+use crate::fonts::semibold_family;
+use crate::gamepad::{GamepadInput, NavAction};
+use crate::theme::{Motion, Palette, Radius, Spacing, ThemeMode, TypeScale, apply_theme};
+use scrutineer_launch::{DriveOutcome, DriveRequest, GameFeatures, WeatherPreset};
+
+mod chrome;
+mod detail;
+mod drive;
+mod first_run;
+mod library;
+mod settings;
+
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub enum Section {
+    Drive,
+    #[default]
+    Library,
+    Online,
+    Mods,
+    Evo,
+    Settings,
+}
+
+impl Section {
+    pub const ALL: [Self; 6] = [
+        Self::Drive,
+        Self::Library,
+        Self::Online,
+        Self::Mods,
+        Self::Evo,
+        Self::Settings,
+    ];
+
+    fn index(self) -> usize {
+        match self {
+            Self::Drive => 0,
+            Self::Library => 1,
+            Self::Online => 2,
+            Self::Mods => 3,
+            Self::Evo => 4,
+            Self::Settings => 5,
+        }
+    }
+
+    fn from_index(i: usize) -> Self {
+        Self::ALL[i % Self::ALL.len()]
+    }
+
+    fn msg_id(self) -> &'static str {
+        match self {
+            Self::Drive => "nav-drive",
+            Self::Library => "nav-library",
+            Self::Online => "nav-online",
+            Self::Mods => "nav-mods",
+            Self::Evo => "nav-evo",
+            Self::Settings => "nav-settings",
+        }
+    }
+}
+
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub enum LibraryTab {
+    #[default]
+    Cars,
+    Tracks,
+}
+
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub enum ViewMode {
+    #[default]
+    Grid,
+    List,
+}
+
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub enum SourceFilter {
+    #[default]
+    All,
+    Official,
+    Mod,
+}
+
+/// Commands emitted by the pure UI layer for `apps/desktop` to execute off the UI thread.
+#[derive(Debug, Clone)]
+pub enum UiAction {
+    ConfirmFirstRun,
+    SetAcPath(String),
+    Rescan,
+    OpenFolder(PathBuf),
+    CopyText(String),
+    ToggleFavoriteCar(String),
+    ToggleFavoriteTrack(String),
+    SetDetailPanelWidth(f32),
+    SetBrandAlias {
+        key: String,
+        display_name: String,
+    },
+    PinSmartList {
+        name: String,
+        query: String,
+    },
+    RemoveSmartList(usize),
+    /// Appearance settings changed and should be persisted.
+    SetPreferences(Preferences),
+    /// Write `race.ini` and start Assetto Corsa with this session.
+    StartDrive(Box<DriveRequest>),
+}
+
+/// State of the Quick Drive game process, owned by the host.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub enum DriveStatus {
+    #[default]
+    Idle,
+    Running,
+    Finished(DriveOutcome),
+    /// `key` is a copy ID (see `copy::txt`); `detail` is untranslated technical detail (e.g. an OS error).
+    Failed {
+        key: &'static str,
+        detail: Option<String>,
+    },
+}
+
+/// User-facing appearance settings, persisted by `apps/desktop`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Preferences {
+    pub theme_mode: ThemeMode,
+    pub ui_scale: f32,
+    pub reduce_motion: bool,
+}
+
+impl Default for Preferences {
+    fn default() -> Self {
+        Self {
+            theme_mode: ThemeMode::Dark,
+            ui_scale: 1.0,
+            reduce_motion: false,
+        }
+    }
+}
+
+/// Read-only snapshot passed from `apps/desktop` (`scrutineer-core`) into `scrutineer-ui`.
+pub struct UiSnapshot<'a> {
+    /// Bumped by the host whenever `cars` / `tracks` are replaced (e.g. after a rescan).
+    pub data_generation: u64,
+    /// Bumped by the host whenever favourites or brand aliases change.
+    pub state_generation: u64,
+    pub first_run_complete: bool,
+    pub detected_ac_dir: Option<&'a Path>,
+    pub detected_docs_dir: Option<&'a Path>,
+    /// Message ID (see `copy::txt`) describing why the chosen AC folder was rejected.
+    pub path_error: Option<&'static str>,
+    pub scanning: bool,
+    pub last_elapsed: Option<Duration>,
+    pub platform_label: &'a str,
+    pub cars: &'a [Car],
+    pub tracks: &'a [Track],
+    pub warnings: &'a [String],
+    pub favorite_cars: &'a HashSet<String>,
+    pub favorite_tracks: &'a HashSet<String>,
+    pub thumb_cache_mb: f32,
+    pub active_jobs: usize,
+    pub detail_panel_width: Option<f32>,
+    pub brand_aliases: &'a HashMap<String, String>,
+    pub smart_lists: &'a [(String, String)],
+    pub drive_status: &'a DriveStatus,
+    /// Installed weather presets (`content/weather`).
+    pub weathers: &'a [WeatherPreset],
+    /// Custom Shaders Patch / Pure capabilities of the installed game.
+    pub features: GameFeatures,
+    /// Car and track IDs used in Quick Drive, most recent first.
+    pub recent_cars: &'a [String],
+    pub recent_tracks: &'a [String],
+    /// The last session started, for "Drive again".
+    pub last_drive: Option<&'a DriveRequest>,
+    /// Driver name / nationality to use (from the player's existing `race.ini`).
+    pub driver_name: &'a str,
+    pub nationality: &'a str,
+}
+
+/// Pure UI state machine — performs zero disk or network I/O.
+pub struct ScrutineerUi {
+    pub theme_mode: ThemeMode,
+    pub ui_scale: f32,
+    pub reduce_motion: bool,
+    pub section: Section,
+    pub library_tab: LibraryTab,
+    pub view_mode: ViewMode,
+
+    pub first_run_path_input: String,
+    pub show_first_run_picker: bool,
+    pub settings_path_input: String,
+
+    pub query: String,
+    pub parsed_query: ParsedQuery,
+    pub selected_country: Option<String>,
+    pub source_filter: SourceFilter,
+    pub favorites_only: bool,
+    pub car_sort: CarSort,
+    pub track_sort: TrackSort,
+    pub brand_picker: BrandPickerState,
+    brand_picker_anchor: Pos2,
+    pub show_more_filters: bool,
+
+    car_brands: Vec<(String, String)>,
+    pub facets: FacetCounts,
+    countries: Vec<String>,
+    search: SearchEngine,
+    filtered_cars: Vec<usize>,
+    filtered_tracks: Vec<usize>,
+    filters_dirty: bool,
+    last_data_generation: Option<u64>,
+    last_state_generation: Option<u64>,
+    /// IDs of the selected car/track, so selection survives rescans that reorder the library.
+    selected_car_id: Option<String>,
+    selected_track_id: Option<String>,
+    synced_selection: (Option<usize>, Option<usize>),
+    scroll_to_focus: bool,
+    last_scroll_offset: f32,
+    last_view_height: f32,
+    cmd_cache_query: Option<String>,
+    cmd_car_hits: Vec<usize>,
+    cmd_track_hits: Vec<usize>,
+    /// Quick Drive form; seeded from the last session or the current selection.
+    pub drive_form: DriveRequest,
+    drive_form_seeded: bool,
+    drive_ui: drive::DriveUiState,
+
+    pub selected_car: Option<usize>,
+    pub selected_skin: usize,
+    pub show_all_skins: bool,
+    pub expand_description: bool,
+    pub selected_track: Option<usize>,
+    pub selected_layout: usize,
+    pub multi_selected_cars: HashSet<usize>,
+    pub focused_pos: usize,
+    last_cols: usize,
+    last_detail_width: f32,
+
+    pub show_warnings: bool,
+    pub show_cmd_palette: bool,
+    pub cmd_query: String,
+    pub show_shortcuts: bool,
+    pub show_debug_hud: bool,
+
+    gamepad: GamepadInput,
+    last_frame: Instant,
+    smoothed_frame_ms: f32,
+    last_visible_items: usize,
+    copied_until: Option<Instant>,
+}
+
+impl Default for ScrutineerUi {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl ScrutineerUi {
+    pub fn new() -> Self {
+        Self {
+            theme_mode: ThemeMode::Dark,
+            ui_scale: 1.0,
+            reduce_motion: false,
+            section: Section::Library,
+            library_tab: LibraryTab::Cars,
+            view_mode: ViewMode::Grid,
+            first_run_path_input: String::new(),
+            show_first_run_picker: false,
+            settings_path_input: String::new(),
+            query: String::new(),
+            parsed_query: ParsedQuery::default(),
+            selected_country: None,
+            source_filter: SourceFilter::All,
+            favorites_only: false,
+            car_sort: CarSort::Name,
+            track_sort: TrackSort::Name,
+            brand_picker: BrandPickerState::default(),
+            brand_picker_anchor: Pos2::new(220.0, 96.0),
+            show_more_filters: false,
+            car_brands: Vec::new(),
+            facets: FacetCounts::default(),
+            countries: Vec::new(),
+            search: SearchEngine::new(),
+            filtered_cars: Vec::new(),
+            filtered_tracks: Vec::new(),
+            filters_dirty: true,
+            last_data_generation: None,
+            last_state_generation: None,
+            selected_car_id: None,
+            selected_track_id: None,
+            synced_selection: (None, None),
+            scroll_to_focus: false,
+            last_scroll_offset: 0.0,
+            last_view_height: 0.0,
+            cmd_cache_query: None,
+            cmd_car_hits: Vec::new(),
+            cmd_track_hits: Vec::new(),
+            drive_form: DriveRequest::default(),
+            drive_form_seeded: false,
+            drive_ui: drive::DriveUiState::default(),
+            selected_car: None,
+            selected_skin: 0,
+            show_all_skins: false,
+            expand_description: false,
+            selected_track: None,
+            selected_layout: 0,
+            multi_selected_cars: HashSet::new(),
+            focused_pos: 0,
+            last_cols: 3,
+            last_detail_width: 540.0,
+            show_warnings: false,
+            show_cmd_palette: false,
+            cmd_query: String::new(),
+            show_shortcuts: false,
+            show_debug_hud: false,
+            gamepad: GamepadInput::new(),
+            last_frame: Instant::now(),
+            smoothed_frame_ms: 4.0,
+            last_visible_items: 0,
+            copied_until: None,
+        }
+    }
+
+    /// Current appearance settings.
+    pub fn preferences(&self) -> Preferences {
+        Preferences {
+            theme_mode: self.theme_mode,
+            ui_scale: self.ui_scale,
+            reduce_motion: self.reduce_motion,
+        }
+    }
+
+    /// Restore persisted settings (call once at startup, before the first frame).
+    pub fn apply_preferences(&mut self, ctx: &egui::Context, prefs: Preferences) {
+        self.theme_mode = prefs.theme_mode;
+        self.ui_scale = prefs.ui_scale.clamp(0.5, 3.0);
+        self.reduce_motion = prefs.reduce_motion;
+        apply_theme(ctx, self.theme_mode);
+    }
+
+    pub fn update<'a, F>(
+        &mut self,
+        ctx: &egui::Context,
+        snap: &UiSnapshot<'a>,
+        get_thumb: F,
+    ) -> Vec<UiAction>
+    where
+        F: FnMut(&Path) -> Option<TextureHandle>,
+    {
+        let prefs_before = self.preferences();
+        let mut actions = self.update_frame(ctx, snap, get_thumb);
+
+        let prefs = self.preferences();
+        if prefs != prefs_before {
+            actions.push(UiAction::SetPreferences(prefs));
+        }
+
+        // Remember the selected IDs so the selection survives a rescan that reorders data.
+        if self.synced_selection != (self.selected_car, self.selected_track) {
+            self.synced_selection = (self.selected_car, self.selected_track);
+            self.selected_car_id = self
+                .selected_car
+                .and_then(|i| snap.cars.get(i))
+                .map(|c| c.id.clone());
+            self.selected_track_id = self
+                .selected_track
+                .and_then(|i| snap.tracks.get(i))
+                .map(|t| t.id.clone());
+        }
+
+        // egui only repaints on window input; keep polling while a controller is attached.
+        if self.gamepad.is_connected() {
+            ctx.request_repaint_after(Duration::from_millis(33));
+        }
+        actions
+    }
+
+    fn update_frame<'a, F>(
+        &mut self,
+        ctx: &egui::Context,
+        snap: &UiSnapshot<'a>,
+        mut get_thumb: F,
+    ) -> Vec<UiAction>
+    where
+        F: FnMut(&Path) -> Option<TextureHandle>,
+    {
+        let dt_ms = self.last_frame.elapsed().as_secs_f32() * 1000.0;
+        self.last_frame = Instant::now();
+        self.smoothed_frame_ms = self.smoothed_frame_ms * 0.85 + dt_ms.min(100.0) * 0.15;
+
+        let mut actions = Vec::new();
+
+        // Refresh facets & filtered indices whenever scan data, favourites or aliases change.
+        let data_changed = self.last_data_generation != Some(snap.data_generation);
+        let state_changed = self.last_state_generation != Some(snap.state_generation);
+        if data_changed {
+            self.last_data_generation = Some(snap.data_generation);
+            self.countries = unique_sorted(snap.tracks.iter().map(|t| t.country.as_str()));
+            // Indices are only valid for the previous data: re-resolve selection by ID.
+            self.selected_car = self
+                .selected_car_id
+                .as_deref()
+                .and_then(|id| snap.cars.iter().position(|c| c.id == id))
+                .or((!snap.cars.is_empty()).then_some(0));
+            self.selected_track = self
+                .selected_track_id
+                .as_deref()
+                .and_then(|id| snap.tracks.iter().position(|t| t.id == id))
+                .or((!snap.tracks.is_empty()).then_some(0));
+            if self
+                .selected_car
+                .is_none_or(|i| snap.cars[i].skins.len() <= self.selected_skin)
+            {
+                self.selected_skin = 0;
+            }
+            if self
+                .selected_track
+                .is_none_or(|i| snap.tracks[i].layouts.len() <= self.selected_layout)
+            {
+                self.selected_layout = 0;
+            }
+            self.multi_selected_cars.clear();
+            self.focused_pos = 0;
+            self.cmd_cache_query = None;
+            if let Some(dir) = snap.detected_ac_dir {
+                let s = dir.to_string_lossy().into_owned();
+                if self.first_run_path_input.is_empty() {
+                    self.first_run_path_input = s.clone();
+                }
+                if self.settings_path_input.is_empty() {
+                    self.settings_path_input = s;
+                }
+            }
+        }
+        if data_changed || state_changed {
+            self.last_state_generation = Some(snap.state_generation);
+            let auto_brands = build_auto_brand_map(snap.cars);
+            self.car_brands = build_car_brands(snap.cars, &auto_brands, snap.brand_aliases);
+            self.filters_dirty = true;
+        }
+        if self.filters_dirty {
+            self.refresh_filters(snap);
+            self.filters_dirty = false;
+        }
+
+        let p = Palette::for_mode(self.theme_mode);
+        let motion = Motion::new(self.reduce_motion);
+        crate::motion::set_reduced(ctx, self.reduce_motion);
+
+        // Global F12 debug HUD & ? shortcut help & Ctrl+K command palette
+        let search_id = Id::new("library_search_input");
+        self.handle_input(ctx, snap, search_id, &mut actions);
+
+        if !snap.first_run_complete {
+            self.show_first_run(ctx, &p, snap, &mut actions);
+            if self.show_debug_hud {
+                debug_hud(
+                    ctx,
+                    &p,
+                    self.smoothed_frame_ms,
+                    0,
+                    snap.cars.len(),
+                    snap.active_jobs,
+                    snap.thumb_cache_mb,
+                );
+            }
+            return actions;
+        }
+
+        // Persistent bottom status bar
+        egui::TopBottomPanel::bottom("scrutineer_status_bar")
+            .exact_height(28.0)
+            .frame(
+                egui::Frame::NONE
+                    .fill(p.bg_surface)
+                    .stroke(Stroke::new(1.0, p.border_subtle))
+                    .inner_margin(Margin::symmetric(12, 5)),
+            )
+            .show(ctx, |ui| {
+                let job_text = if snap.scanning {
+                    txt("status-scanning").to_string()
+                } else if let Some(d) = snap.last_elapsed {
+                    txtf(
+                        "status-ready",
+                        &[
+                            ("cars", &snap.cars.len().to_string()),
+                            ("tracks", &snap.tracks.len().to_string()),
+                            ("ms", &format!("{:.0}", d.as_secs_f64() * 1000.0)),
+                        ],
+                    )
+                } else {
+                    txt("status-idle").to_string()
+                };
+                status_bar(
+                    ui,
+                    &p,
+                    &job_text,
+                    snap.scanning.then_some(0.5),
+                    "AC1",
+                    snap.platform_label,
+                );
+            });
+
+        // Left sidebar (6 sections)
+        let sidebar_w = if ctx.screen_rect().width() <= 1320.0 {
+            188.0
+        } else {
+            220.0
+        };
+        egui::SidePanel::left("scrutineer_sidebar")
+            .resizable(false)
+            .exact_width(sidebar_w)
+            .frame(
+                egui::Frame::NONE
+                    .fill(p.bg_surface)
+                    .stroke(Stroke::new(1.0, p.border_subtle))
+                    .inner_margin(Margin::same(Spacing::LG as i8)),
+            )
+            .show(ctx, |ui| {
+                ui.label(
+                    RichText::new("SCRUTINEER")
+                        .font(FontId::new(TypeScale::SUBHEAD, semibold_family()))
+                        .color(p.text_primary),
+                );
+                ui.label(
+                    RichText::new("v0.1")
+                        .font(TypeScale::caption())
+                        .color(p.text_muted),
+                );
+                ui.add_space(Spacing::LG);
+
+                // One indicator glides between items; painted under them via a placeholder.
+                let indicator_bg = ui.painter().add(egui::Shape::Noop);
+                let indicator_origin = ui.cursor().min;
+                let indicator_bar = ui.painter().add(egui::Shape::Noop);
+                for sec in Section::ALL {
+                    let resp = sidebar_nav_item_with(
+                        ui,
+                        &p,
+                        motion,
+                        txt(sec.msg_id()),
+                        None,
+                        self.section == sec,
+                        false,
+                    );
+                    if self.section == sec {
+                        let r = crate::motion::glide_rect_in(
+                            ctx,
+                            Id::new("sidebar_indicator"),
+                            resp.rect,
+                            indicator_origin,
+                            crate::motion::GLIDE,
+                        );
+                        ui.painter().set(
+                            indicator_bg,
+                            egui::Shape::rect_filled(
+                                r,
+                                CornerRadius::same(Radius::MD),
+                                p.accent_subtle,
+                            ),
+                        );
+                        let bar = Rect::from_min_size(
+                            Pos2::new(r.left(), r.top() + 6.0),
+                            Vec2::new(3.0, (r.height() - 12.0).max(0.0)),
+                        );
+                        ui.painter().set(
+                            indicator_bar,
+                            egui::Shape::rect_filled(bar, CornerRadius::same(2), p.focus_ring),
+                        );
+                    }
+                    if resp.clicked() {
+                        self.section = sec;
+                    }
+                }
+
+                if !snap.smart_lists.is_empty() {
+                    ui.add_space(Spacing::LG);
+                    ui.label(
+                        RichText::new("SMART LISTS")
+                            .font(FontId::new(TypeScale::CAPTION, semibold_family()))
+                            .color(p.text_muted),
+                    );
+                    ui.add_space(Spacing::XS);
+                    for (i, (name, q)) in snap.smart_lists.iter().enumerate() {
+                        ui.horizontal(|ui| {
+                            let active =
+                                self.section == Section::Library && self.query.trim() == q.trim();
+                            if filter_chip(ui, &p, name, active).clicked() {
+                                self.section = Section::Library;
+                                self.library_tab = LibraryTab::Cars;
+                                self.set_query_string(q.clone());
+                            }
+                            if button(ui, &p, ButtonVariant::Subtle, "×", true, false).clicked() {
+                                actions.push(UiAction::RemoveSmartList(i));
+                            }
+                        });
+                    }
+                }
+
+                ui.with_layout(Layout::bottom_up(Align::LEFT), |ui| {
+                    ui.label(
+                        RichText::new("Ctrl+K palette · ? help · F12 perf")
+                            .font(TypeScale::caption())
+                            .color(p.text_muted),
+                    );
+                    ui.add_space(Spacing::SM);
+                    if button(
+                        ui,
+                        &p,
+                        ButtonVariant::Secondary,
+                        txt("btn-rescan"),
+                        !snap.scanning && snap.detected_ac_dir.is_some(),
+                        false,
+                    )
+                    .clicked()
+                    {
+                        actions.push(UiAction::Rescan);
+                    }
+                });
+            });
+
+        // Right detail panel on Library screen (default 540 px, user-resizable, remembered)
+        if self.section == Section::Library {
+            let default_w = snap.detail_panel_width.unwrap_or(540.0).clamp(360.0, 720.0);
+            let panel_resp = egui::SidePanel::right("library_detail_panel")
+                .resizable(true)
+                .default_width(default_w)
+                .min_width(360.0)
+                .max_width(720.0)
+                .frame(
+                    egui::Frame::NONE
+                        .fill(p.bg_surface)
+                        .stroke(Stroke::new(1.0, p.border_subtle))
+                        .inner_margin(Margin::same(Spacing::LG as i8)),
+                )
+                .show(ctx, |ui| {
+                    ScrollArea::vertical()
+                        .auto_shrink([false; 2])
+                        .show(ui, |ui| match self.library_tab {
+                            LibraryTab::Cars => self.show_car_detail(
+                                ui,
+                                &p,
+                                motion,
+                                snap,
+                                &mut get_thumb,
+                                &mut actions,
+                            ),
+                            LibraryTab::Tracks => self.show_track_detail(
+                                ui,
+                                &p,
+                                motion,
+                                snap,
+                                &mut get_thumb,
+                                &mut actions,
+                            ),
+                        });
+                });
+            let actual_w = panel_resp.response.rect.width();
+            if actual_w >= 359.0 && (actual_w - self.last_detail_width).abs() > 2.0 {
+                self.last_detail_width = actual_w;
+                if snap
+                    .detail_panel_width
+                    .is_none_or(|saved| (saved - actual_w).abs() > 2.0)
+                    && !ctx.input(|i| i.pointer.any_down())
+                {
+                    actions.push(UiAction::SetDetailPanelWidth(actual_w));
+                }
+            }
+        }
+
+        // Central workspace
+        egui::CentralPanel::default()
+            .frame(
+                egui::Frame::NONE
+                    .fill(p.bg_canvas)
+                    .inner_margin(Margin::same(Spacing::LG as i8)),
+            )
+            .show(ctx, |ui| {
+                // Page change: fade in and rise a few points.
+                let t = crate::motion::appear(
+                    ctx,
+                    Id::new("page").with(self.section.index()),
+                    0.0,
+                    crate::motion::PAGE,
+                );
+                let mut child;
+                let ui: &mut Ui = if t < 1.0 {
+                    let rect = ui.max_rect().translate(crate::motion::rise(t, 14.0));
+                    child = ui.new_child(egui::UiBuilder::new().max_rect(rect));
+                    child.multiply_opacity(t);
+                    &mut child
+                } else {
+                    ui
+                };
+                match self.section {
+                Section::Library => {
+                    self.show_library(ui, &p, motion, search_id, snap, &mut get_thumb, &mut actions)
+                }
+                Section::Settings => self.show_settings(ui, ctx, &p, snap, &mut actions),
+                Section::Drive => {
+                    self.last_visible_items = 0;
+                    self.show_drive(ui, &p, motion, snap, &mut get_thumb, &mut actions);
+                }
+                Section::Online => {
+                    self.last_visible_items = 0;
+                    let _ = empty_state(
+                        ui,
+                        &p,
+                        "Online Server Browser — Phase 4",
+                        "Server listing, favourites, and missing-content checks will be added in Phase 4.",
+                        None,
+                    );
+                }
+                Section::Mods => {
+                    self.last_visible_items = 0;
+                    let _ = empty_state(
+                        ui,
+                        &p,
+                        "Mod Installer & Manager — Phase 3",
+                        "Drag-and-drop zip/7z installs, conflict previews, and Undo-backed disabling will arrive in Phase 3.",
+                        None,
+                    );
+                }
+                Section::Evo => {
+                    self.last_visible_items = 0;
+                    callout(
+                        ui,
+                        &p,
+                        StatusKind::Info,
+                        "EVO Car Mods Only",
+                        txt("evo-track-scope-notice"),
+                    );
+                    ui.add_space(Spacing::MD);
+                    let _ = empty_state(
+                        ui,
+                        &p,
+                        "Assetto Corsa EVO — Phase 6",
+                        "Manage .kspkg car mods from Saved Games/ACE/mods once Phase 6 begins.",
+                        None,
+                    );
+                }
+                }
+            });
+
+        // Brand picker popover (anchored below Brand button in Library)
+        if self.section == Section::Library
+            && self.library_tab == LibraryTab::Cars
+            && let Some(ev) = show_brand_picker_popover(
+                ctx,
+                &p,
+                self.brand_picker_anchor,
+                &mut self.brand_picker,
+                &mut self.parsed_query,
+                &self.facets.brands,
+                &mut get_thumb,
+            )
+        {
+            match ev {
+                BrandPickerEvent::QueryChanged => {
+                    self.query = self.parsed_query.to_query_string();
+                    self.filters_dirty = true;
+                }
+                BrandPickerEvent::SetAlias { key, display_name } => {
+                    actions.push(UiAction::SetBrandAlias { key, display_name });
+                    self.filters_dirty = true;
+                }
+            }
+        }
+
+        self.show_overlays(ctx, &p, snap, &mut actions);
+
+        if self.show_debug_hud {
+            debug_hud(
+                ctx,
+                &p,
+                self.smoothed_frame_ms,
+                self.last_visible_items,
+                match self.library_tab {
+                    LibraryTab::Tracks => self.filtered_tracks.len(),
+                    LibraryTab::Cars => self.filtered_cars.len(),
+                },
+                snap.active_jobs,
+                snap.thumb_cache_mb,
+            );
+        }
+
+        actions
+    }
+
+    pub fn set_query_string(&mut self, raw: String) {
+        self.parsed_query = ParsedQuery::parse(&raw);
+        self.query = raw;
+        self.filters_dirty = true;
+    }
+
+    fn refresh_filters(&mut self, snap: &UiSnapshot<'_>) {
+        self.parsed_query = ParsedQuery::parse(&self.query);
+        let src = match self.source_filter {
+            SourceFilter::All => SourceKind::All,
+            SourceFilter::Official => SourceKind::Official,
+            SourceFilter::Mod => SourceKind::Mod,
+        };
+        if self.car_brands.len() != snap.cars.len() {
+            let auto_brands = build_auto_brand_map(snap.cars);
+            self.car_brands = build_car_brands(snap.cars, &auto_brands, snap.brand_aliases);
+        }
+        let (cars, facets) = evaluate_car_query(
+            snap.cars,
+            &self.car_brands,
+            &self.parsed_query,
+            src,
+            self.favorites_only.then_some(snap.favorite_cars),
+            self.car_sort,
+        );
+        self.filtered_cars = cars;
+        self.facets = facets;
+        let len = self.active_list_len();
+        self.focused_pos = self.focused_pos.min(len.saturating_sub(1));
+
+        // Car-only tokens (brand:, power>, …) must not leak into the track text search.
+        let track_text = self.parsed_query.free_text();
+        self.filtered_tracks = self.search.filter_tracks(
+            snap.tracks,
+            &TrackFilter {
+                query: &track_text,
+                country: self.selected_country.as_deref(),
+                favorites: self.favorites_only.then_some(snap.favorite_tracks),
+                sort: self.track_sort,
+            },
+        );
+    }
+
+    fn handle_input(
+        &mut self,
+        ctx: &egui::Context,
+        snap: &UiSnapshot<'_>,
+        search_id: Id,
+        actions: &mut Vec<UiAction>,
+    ) {
+        if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::F12)) {
+            self.show_debug_hud = !self.show_debug_hud;
+        }
+        if ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::K)) {
+            self.show_cmd_palette = !self.show_cmd_palette;
+            self.cmd_query.clear();
+            return;
+        }
+
+        let typing = ctx.wants_keyboard_input();
+        if !typing && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Questionmark)) {
+            self.show_shortcuts = !self.show_shortcuts;
+        }
+        // The brand picker popover owns Escape and the arrow keys while it is open.
+        let picker_open = (self.brand_picker.open
+            && self.section == Section::Library
+            && self.library_tab == LibraryTab::Cars)
+            || (self.section == Section::Drive && self.drive_ui.picker.is_some());
+        if !picker_open && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
+            if self.show_cmd_palette {
+                self.show_cmd_palette = false;
+            } else if self.show_shortcuts {
+                self.show_shortcuts = false;
+            } else if typing {
+                ctx.memory_mut(|m| m.surrender_focus(search_id));
+            } else if !self.query.is_empty() {
+                self.query.clear();
+                self.filters_dirty = true;
+            }
+        }
+
+        if !typing && snap.first_run_complete && !self.show_cmd_palette {
+            if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Slash)) {
+                self.section = Section::Library;
+                ctx.memory_mut(|m| m.request_focus(search_id));
+            }
+            if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::G)) {
+                self.view_mode = match self.view_mode {
+                    ViewMode::Grid => ViewMode::List,
+                    ViewMode::List => ViewMode::Grid,
+                };
+            }
+            // Left/Right cycles skins on the selected car in Library.
+            if !picker_open
+                && self.section == Section::Library
+                && self.library_tab == LibraryTab::Cars
+                && let Some(car) = self.selected_car.and_then(|i| snap.cars.get(i))
+                && !car.skins.is_empty()
+            {
+                if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::ArrowRight)) {
+                    self.selected_skin = (self.selected_skin + 1) % car.skins.len();
+                } else if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::ArrowLeft)) {
+                    self.selected_skin =
+                        (self.selected_skin + car.skins.len() - 1) % car.skins.len();
+                }
+            }
+            for (k, sec) in [
+                (Key::Num1, Section::Drive),
+                (Key::Num2, Section::Library),
+                (Key::Num3, Section::Online),
+                (Key::Num4, Section::Mods),
+                (Key::Num5, Section::Evo),
+                (Key::Num6, Section::Settings),
+            ] {
+                if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, k)) {
+                    self.section = sec;
+                }
+            }
+        }
+
+        // Poll gilrs gamepad
+        let gp_actions = self.gamepad.poll();
+        if !gp_actions.is_empty() {
+            self.scroll_to_focus = true;
+            for act in gp_actions {
+                match act {
+                    NavAction::PrevSection => {
+                        let i =
+                            (self.section.index() + Section::ALL.len() - 1) % Section::ALL.len();
+                        self.section = Section::from_index(i);
+                    }
+                    NavAction::NextSection => {
+                        self.section = Section::from_index(self.section.index() + 1);
+                    }
+                    NavAction::Left => self.focused_pos = self.focused_pos.saturating_sub(1),
+                    NavAction::Right => {
+                        let max = self.active_list_len().saturating_sub(1);
+                        self.focused_pos = (self.focused_pos + 1).min(max);
+                    }
+                    NavAction::Up => {
+                        self.focused_pos = self.focused_pos.saturating_sub(self.last_cols.max(1));
+                    }
+                    NavAction::Down => {
+                        let max = self.active_list_len().saturating_sub(1);
+                        self.focused_pos = (self.focused_pos + self.last_cols.max(1)).min(max);
+                    }
+                    NavAction::Activate => {
+                        if !snap.first_run_complete && snap.detected_ac_dir.is_some() {
+                            actions.push(UiAction::ConfirmFirstRun);
+                        } else if self.section == Section::Drive {
+                            self.drive_ui.start_requested = true;
+                        } else if self.section == Section::Library {
+                            match self.library_tab {
+                                LibraryTab::Cars => {
+                                    if let Some(&idx) = self.filtered_cars.get(self.focused_pos) {
+                                        self.selected_car = Some(idx);
+                                        self.selected_skin = 0;
+                                    }
+                                }
+                                LibraryTab::Tracks => {
+                                    if let Some(&idx) = self.filtered_tracks.get(self.focused_pos) {
+                                        self.selected_track = Some(idx);
+                                        self.selected_layout = 0;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    NavAction::Back => {
+                        if self.drive_ui.picker.is_some() {
+                            self.drive_ui.picker = None;
+                        } else if self.show_cmd_palette {
+                            self.show_cmd_palette = false;
+                        } else if self.show_shortcuts {
+                            self.show_shortcuts = false;
+                        } else if !self.query.is_empty() {
+                            self.query.clear();
+                            self.filters_dirty = true;
+                        }
+                    }
+                }
+            }
+            ctx.request_repaint();
+        }
+    }
+
+    fn active_list_len(&self) -> usize {
+        match self.library_tab {
+            LibraryTab::Tracks => self.filtered_tracks.len(),
+            LibraryTab::Cars => self.filtered_cars.len(),
+        }
+    }
+}
+
+fn paint_image_or_placeholder(
+    ui: &mut Ui,
+    p: &Palette,
+    motion: Motion,
+    id: Id,
+    rect: Rect,
+    rounding: CornerRadius,
+    tex: Option<&TextureHandle>,
+) {
+    ui.painter().rect_filled(rect, rounding, p.bg_elevated);
+    if let Some(t) = tex {
+        // Fade in when the picture arrives (and again if it scrolled away and back).
+        let alpha = crate::motion::appear(ui.ctx(), id.with(t.id()), 0.0, motion.standard());
+        let tint = Color32::from_rgba_unmultiplied(255, 255, 255, (alpha * 255.0) as u8);
+        egui::Image::new(t)
+            .fit_to_exact_size(rect.size())
+            .corner_radius(rounding)
+            .tint(tint)
+            .paint_at(ui, rect);
+    }
+}
+
+/// Paint a track outline (white line art on transparency) aspect-fit inside `rect`,
+/// tinted so it reads in both light and dark themes.
+fn paint_outline(
+    ui: &Ui,
+    p: &Palette,
+    rect: Rect,
+    rounding: CornerRadius,
+    tex: &TextureHandle,
+    tint: Color32,
+    padding: f32,
+) {
+    ui.painter().rect_filled(rect, rounding, p.bg_elevated);
+    let inner = rect.shrink(padding);
+    let size = tex.size_vec2();
+    if size.x <= 0.0 || size.y <= 0.0 || inner.width() <= 0.0 || inner.height() <= 0.0 {
+        return;
+    }
+    let scale = (inner.width() / size.x).min(inner.height() / size.y);
+    let fitted = Rect::from_center_size(inner.center(), size * scale);
+    ui.painter().image(
+        tex.id(),
+        fitted,
+        Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+        tint,
+    );
+}
+
+/// Show a track length with units: keep modder text that already has a unit
+/// (`"5.8 km"`, `"3.6 mi"`), otherwise format the parsed metres (`"5167"` → `"5.17 km"`).
+fn format_track_length(raw: &str, length_m: Option<f32>) -> String {
+    let raw = raw.trim();
+    let has_unit = raw.chars().any(|c| c.is_alphabetic());
+    match length_m {
+        Some(m) if !has_unit && m > 0.0 => {
+            if m >= 1000.0 {
+                format!("{:.2} km", m / 1000.0)
+            } else {
+                format!("{m:.0} m")
+            }
+        }
+        _ => raw.to_string(),
+    }
+}
+
+fn combo_opt(
+    ui: &mut Ui,
+    id: &str,
+    label: &str,
+    selected: &mut Option<String>,
+    options: &[String],
+) -> bool {
+    let before = selected.clone();
+    let display = selected.as_deref().unwrap_or(label);
+    egui::ComboBox::from_id_salt(id)
+        .selected_text(display)
+        .width(120.0)
+        .show_ui(ui, |ui| {
+            ui.selectable_value(selected, None, format!("All ({label})"));
+            for opt in options {
+                ui.selectable_value(selected, Some(opt.clone()), opt);
+            }
+        });
+    *selected != before
+}
+
+/// Distinct non-empty values, merged case-insensitively (first spelling wins), sorted.
+fn unique_sorted<'a>(iter: impl Iterator<Item = &'a str>) -> Vec<String> {
+    let mut seen: BTreeMap<String, String> = BTreeMap::new();
+    for s in iter.map(str::trim).filter(|s| !s.is_empty()) {
+        seen.entry(s.to_lowercase())
+            .or_insert_with(|| s.to_string());
+    }
+    seen.into_values().collect()
+}
+
+fn join_meta(parts: &[&str]) -> String {
+    parts
+        .iter()
+        .copied()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .collect::<Vec<_>>()
+        .join(" · ")
+}
+
+fn truncate_chars(s: &str, max_chars: usize) -> String {
+    if s.chars().count() <= max_chars {
+        s.to_string()
+    } else {
+        let mut out: String = s.chars().take(max_chars.saturating_sub(1)).collect();
+        out.push('…');
+        out
+    }
+}
+
+fn clamp_to_lines(text: &str, galley: &egui::Galley, max_lines: usize) -> String {
+    let char_count: usize = galley
+        .rows
+        .iter()
+        .take(max_lines)
+        .map(|r| r.glyphs.len())
+        .sum();
+    let trimmed: String = text
+        .chars()
+        .take(char_count.saturating_sub(2))
+        .collect::<String>()
+        .trim_end()
+        .to_string();
+    format!("{trimmed}…")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use scrutineer_content::CarSpecs;
+
+    fn car(id: &str, brand: &str) -> Car {
+        Car {
+            id: id.into(),
+            dir: PathBuf::new(),
+            name: format!("{brand} {id}"),
+            brand: brand.into(),
+            class: "race".into(),
+            country: String::new(),
+            author: String::new(),
+            year: None,
+            year_num: None,
+            tags: Vec::new(),
+            description: String::new(),
+            specs: CarSpecs::default(),
+            power_curve: Vec::new(),
+            torque_curve: Vec::new(),
+            skins: Vec::new(),
+            preview: None,
+            badge: None,
+            search_text: format!("{brand} {id}"),
+        }
+    }
+
+    fn track(id: &str) -> Track {
+        Track {
+            id: id.into(),
+            dir: PathBuf::new(),
+            name: id.into(),
+            country: "Italy".into(),
+            city: String::new(),
+            length: String::new(),
+            length_m: None,
+            pitboxes: String::new(),
+            pitboxes_num: None,
+            tags: Vec::new(),
+            description: String::new(),
+            layouts: Vec::new(),
+            preview: None,
+            outline: None,
+            search_text: id.into(),
+        }
+    }
+
+    struct Host {
+        ctx: egui::Context,
+        cars: Vec<Car>,
+        tracks: Vec<Track>,
+        favs: HashSet<String>,
+        aliases: HashMap<String, String>,
+        data_generation: u64,
+        state_generation: u64,
+    }
+
+    impl Host {
+        fn new(cars: Vec<Car>, tracks: Vec<Track>) -> Self {
+            let ctx = egui::Context::default();
+            crate::fonts::install_fonts(&ctx);
+            Self {
+                ctx,
+                cars,
+                tracks,
+                favs: HashSet::new(),
+                aliases: HashMap::new(),
+                data_generation: 1,
+                state_generation: 1,
+            }
+        }
+
+        fn frame(&self, ui: &mut ScrutineerUi) -> Vec<UiAction> {
+            let snap = UiSnapshot {
+                data_generation: self.data_generation,
+                state_generation: self.state_generation,
+                first_run_complete: true,
+                detected_ac_dir: Some(Path::new("C:/ac")),
+                detected_docs_dir: None,
+                path_error: None,
+                scanning: false,
+                last_elapsed: None,
+                platform_label: "test",
+                cars: &self.cars,
+                tracks: &self.tracks,
+                warnings: &[],
+                favorite_cars: &self.favs,
+                favorite_tracks: &self.favs,
+                thumb_cache_mb: 0.0,
+                active_jobs: 0,
+                detail_panel_width: None,
+                brand_aliases: &self.aliases,
+                smart_lists: &[],
+                drive_status: &DriveStatus::Idle,
+                weathers: &[],
+                features: GameFeatures::default(),
+                recent_cars: &[],
+                recent_tracks: &[],
+                last_drive: None,
+                driver_name: "Player",
+                nationality: "",
+            };
+            let mut actions = Vec::new();
+            let _ = self.ctx.run(egui::RawInput::default(), |ctx| {
+                actions = ui.update(ctx, &snap, |_| None);
+            });
+            actions
+        }
+    }
+
+    #[test]
+    fn selection_follows_car_id_across_rescan_with_same_count() {
+        let mut host = Host::new(vec![car("a", "Abarth"), car("b", "BMW")], vec![]);
+        let mut ui = ScrutineerUi::new();
+        host.frame(&mut ui);
+        ui.selected_car = Some(1);
+        host.frame(&mut ui);
+
+        // Rescan: same number of cars, different order.
+        host.cars = vec![car("b", "BMW"), car("a", "Abarth")];
+        host.data_generation += 1;
+        host.frame(&mut ui);
+        assert_eq!(ui.selected_car, Some(0));
+        assert_eq!(host.cars[ui.selected_car.unwrap()].id, "b");
+    }
+
+    #[test]
+    fn unfavouriting_refreshes_favourites_filter() {
+        let mut host = Host::new(vec![car("a", "Abarth"), car("b", "BMW")], vec![]);
+        host.favs.insert("a".into());
+        let mut ui = ScrutineerUi::new();
+        ui.favorites_only = true;
+        host.frame(&mut ui);
+        assert_eq!(ui.filtered_cars, vec![0]);
+
+        host.favs.clear();
+        host.state_generation += 1;
+        host.frame(&mut ui);
+        assert!(ui.filtered_cars.is_empty());
+    }
+
+    #[test]
+    fn car_only_tokens_do_not_empty_track_results() {
+        let host = Host::new(
+            vec![car("a", "Ferrari")],
+            vec![track("monza"), track("imola")],
+        );
+        let mut ui = ScrutineerUi::new();
+        ui.set_query_string("brand:Ferrari power>500".into());
+        host.frame(&mut ui);
+        assert_eq!(ui.filtered_tracks.len(), 2);
+    }
+
+    #[test]
+    fn track_length_gets_units() {
+        assert_eq!(format_track_length("5167", Some(5167.0)), "5.17 km");
+        assert_eq!(format_track_length("850", Some(850.0)), "850 m");
+        assert_eq!(format_track_length("5.8 km", Some(5800.0)), "5.8 km");
+        assert_eq!(format_track_length("", None), "");
+    }
+
+    #[test]
+    fn preferences_roundtrip_and_clamp_scale() {
+        let ctx = egui::Context::default();
+        let mut ui = ScrutineerUi::new();
+        assert_eq!(ui.preferences(), Preferences::default());
+        let prefs = Preferences {
+            theme_mode: ThemeMode::Light,
+            ui_scale: 9.0,
+            reduce_motion: true,
+        };
+        ui.apply_preferences(&ctx, prefs);
+        assert_eq!(
+            ui.preferences(),
+            Preferences {
+                ui_scale: 3.0,
+                ..prefs
+            }
+        );
+    }
+}

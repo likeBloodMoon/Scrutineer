@@ -1,0 +1,11 @@
+# Quick Drive page across sizes and themes.
+section drive
+size 1280 800
+shot 1280_dark
+size 960 700
+shot 960_dark
+size 1920 1080
+shot 1920_dark
+theme light
+size 1280 800
+shot 1280_light

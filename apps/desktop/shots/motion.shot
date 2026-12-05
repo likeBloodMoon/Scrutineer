@@ -1,0 +1,48 @@
+# Animation frames on a virtual 60 fps clock (one `wait 3` = 50 ms).
+section drive
+size 1280 800
+shot start
+motion on
+click 466 160
+snap picker_000ms
+wait 3
+snap picker_050ms
+wait 3
+snap picker_100ms
+wait 3
+snap picker_150ms
+wait 6
+snap picker_250ms
+wait 30
+snap picker_750ms
+key Escape
+wait 40
+click 1078 544
+snap mode_000ms
+wait 2
+snap mode_033ms
+wait 3
+snap mode_083ms
+wait 3
+snap mode_133ms
+wait 6
+snap mode_233ms
+wait 30
+snap mode_end
+move 1150 720
+wait 20
+snap drive_hover
+# Library: page transition and the grid revealing.
+move 640 790
+click 50 139
+snap library_000ms
+wait 4
+snap library_066ms
+wait 6
+snap library_166ms
+wait 8
+snap library_300ms
+wait 30
+move 330 360
+wait 15
+snap library_hover

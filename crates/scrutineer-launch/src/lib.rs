@@ -1,0 +1,737 @@
+//! Quick Drive: turn a [`DriveRequest`] into Assetto Corsa's `cfg/race.ini`, start `acs.exe`,
+//! and read the session result back from `out/race_out.json` when the game exits.
+//!
+//! This is the same mechanism the official launcher and Content Manager use: the game reads
+//! everything about the session from `Documents/Assetto Corsa/cfg/race.ini` on startup.
+
+use std::fmt::Write as _;
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command};
+use std::time::SystemTime;
+
+use serde::{Deserialize, Serialize};
+
+pub mod conditions;
+pub use conditions::{
+    GameFeatures, WEATHER_KINDS, WeatherGroup, WeatherKind, WeatherPreset, detect_features,
+    list_weather_presets, preset_for_type, road_temperature, weather_kind,
+};
+
+/// Assetto Corsa's Steam app ID, passed to `acs.exe` so the Steam API initialises
+/// the same way as when Steam starts the game itself.
+pub const AC_STEAM_APP_ID: &str = "244210";
+
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SessionMode {
+    /// Free practice from the pits, no time limit.
+    #[default]
+    Practice,
+    /// Flying laps on an empty track.
+    Hotlap,
+    /// Race against AI opponents from a standing start.
+    Race,
+}
+
+impl SessionMode {
+    pub const ALL: [Self; 3] = [Self::Practice, Self::Hotlap, Self::Race];
+
+    fn session(self) -> (&'static str, u8, &'static str) {
+        // (display name, AC session TYPE, SPAWN_SET)
+        match self {
+            Self::Practice => ("Practice", 1, "PIT"),
+            Self::Hotlap => ("Hotlap", 4, "HOTLAP_START"),
+            Self::Race => ("Quick Race", 3, "START"),
+        }
+    }
+}
+
+/// Starting track surface, from AC's `cfg/templates/tracks.ini`.
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TrackGrip {
+    Dusty,
+    Old,
+    Slow,
+    Green,
+    Fast,
+    /// Full rubber, no randomness: the usual choice for hotlapping.
+    #[default]
+    Optimum,
+}
+
+impl TrackGrip {
+    pub const ALL: [Self; 6] = [
+        Self::Optimum,
+        Self::Fast,
+        Self::Green,
+        Self::Slow,
+        Self::Old,
+        Self::Dusty,
+    ];
+
+    /// `(SESSION_START, RANDOMNESS, LAP_GAIN, SESSION_TRANSFER)`.
+    pub fn dynamic_track(self) -> (u32, u32, u32, u32) {
+        match self {
+            Self::Dusty => (86, 1, 30, 50),
+            Self::Old => (89, 3, 50, 80),
+            Self::Slow => (96, 1, 300, 80),
+            Self::Green => (95, 2, 132, 90),
+            Self::Fast => (98, 2, 700, 80),
+            Self::Optimum => (100, 0, 1, 100),
+        }
+    }
+
+    /// Grip at the start of the session, in percent.
+    pub fn start_grip(self) -> u32 {
+        self.dynamic_track().0
+    }
+}
+
+/// Weather controller ID for Peter Boese's Pure (`extension/weather-controllers/pureCtrl`).
+pub const PURE_CONTROLLER: &str = "pureCtrl";
+
+/// Everything needed to start one offline session.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct DriveRequest {
+    pub car_id: String,
+    pub skin_id: String,
+    pub track_id: String,
+    /// Layout folder name (e.g. `layout_drift`); `None` for single-layout tracks.
+    pub layout_id: Option<String>,
+    pub mode: SessionMode,
+    /// Race distance in laps (Race mode only).
+    pub laps: u32,
+    /// Number of AI cars (Race mode only). They use the player's car with other skins.
+    pub opponents: u32,
+    /// AI strength, 70–100.
+    pub ai_level: u32,
+    /// Minutes after midnight. Vanilla AC renders 08:00–18:00; with CSP's
+    /// `CONDITIONS_24H` any time works.
+    pub time_of_day_min: u32,
+    /// Folder name under `content/weather`.
+    pub weather: String,
+    /// CSP WeatherFX weather type (`__CM_WEATHER_TYPE`); `None` uses the preset as is.
+    #[serde(default)]
+    pub weather_type: Option<i32>,
+    /// CSP weather controller (`__CM_WEATHER_CONTROLLER`), e.g. [`PURE_CONTROLLER`].
+    #[serde(default)]
+    pub weather_controller: Option<String>,
+    pub ambient_c: i32,
+    /// Road temperature; `None` derives it from time, air temperature and weather.
+    #[serde(default)]
+    pub road_c: Option<i32>,
+    #[serde(default)]
+    pub grip: TrackGrip,
+    pub driver_name: String,
+    pub nationality: String,
+    /// Opponent skins, chosen by the caller from the car's installed skins.
+    #[serde(default)]
+    pub opponent_skins: Vec<String>,
+    /// Session date as Unix seconds at midnight; [`launch`] fills in today. Written as
+    /// `__CM_DATE`: without it, CSP's Weather FX starts at the wall-clock time and
+    /// ignores the chosen time of day.
+    #[serde(skip)]
+    pub session_day: Option<i64>,
+}
+
+impl Default for DriveRequest {
+    fn default() -> Self {
+        Self {
+            car_id: String::new(),
+            skin_id: String::new(),
+            track_id: String::new(),
+            layout_id: None,
+            mode: SessionMode::Practice,
+            laps: 5,
+            opponents: 7,
+            ai_level: 95,
+            time_of_day_min: 13 * 60,
+            weather: "3_clear".into(),
+            weather_type: None,
+            weather_controller: None,
+            ambient_c: 24,
+            road_c: None,
+            grip: TrackGrip::default(),
+            driver_name: "Player".into(),
+            nationality: String::new(),
+            opponent_skins: Vec::new(),
+            session_day: None,
+        }
+    }
+}
+
+/// AC daylight range enforced by the official launcher: 08:00–18:00.
+pub const TIME_MIN: u32 = 8 * 60;
+pub const TIME_MAX: u32 = 18 * 60;
+
+/// AC's `SUN_ANGLE`: 0° at 13:00, 16° per hour (−80° at 08:00, +80° at 18:00).
+pub fn sun_angle(time_of_day_min: u32) -> f32 {
+    unclamped_sun_angle(time_of_day_min.clamp(TIME_MIN, TIME_MAX))
+}
+
+/// The same angle for any time of day (`__CM_UNCLAMPED_SUN_ANGLE`, read by CSP for
+/// night sessions; vanilla AC ignores it and uses the clamped `SUN_ANGLE`).
+pub fn unclamped_sun_angle(time_of_day_min: u32) -> f32 {
+    ((time_of_day_min % (24 * 60)) as f32 / 60.0 - 13.0) * 16.0
+}
+
+/// Render the full `race.ini` for a request.
+pub fn race_ini(req: &DriveRequest) -> String {
+    let (session_name, session_type, spawn) = req.mode.session();
+    let is_race = req.mode == SessionMode::Race;
+    let opponents = if is_race { req.opponents } else { 0 };
+    let laps = if is_race { req.laps.max(1) } else { 0 };
+    let ai_level = req.ai_level.clamp(70, 100);
+    let layout = req.layout_id.as_deref().unwrap_or("");
+
+    let mut s = String::with_capacity(2048);
+    let mut section = |name: &str, kv: &[(&str, String)]| {
+        let _ = writeln!(s, "[{name}]");
+        for (k, v) in kv {
+            let _ = writeln!(s, "{k}={v}");
+        }
+        s.push('\n');
+    };
+
+    section("HEADER", &[("VERSION", "2".into())]);
+    // These must be inactive or AC would start a replay / benchmark / online session instead.
+    section("BENCHMARK", &[("ACTIVE", "0".into())]);
+    section("REPLAY", &[("ACTIVE", "0".into())]);
+    section("REMOTE", &[("ACTIVE", "0".into())]);
+    section("RESTART", &[("ACTIVE", "0".into())]);
+    section(
+        "RACE",
+        &[
+            ("MODEL", req.car_id.clone()),
+            ("MODEL_CONFIG", String::new()),
+            ("SKIN", req.skin_id.clone()),
+            ("TRACK", req.track_id.clone()),
+            ("CONFIG_TRACK", layout.to_string()),
+            ("AI_LEVEL", ai_level.to_string()),
+            ("CARS", (1 + opponents).to_string()),
+            ("DRIFT_MODE", "0".into()),
+            ("FIXED_SETUP", "0".into()),
+            ("PENALTIES", "1".into()),
+            ("JUMP_START_PENALTY", "0".into()),
+            ("RACE_LAPS", laps.to_string()),
+        ],
+    );
+    section("OPTIONS", &[("USE_MPH", "0".into())]);
+    section("LAP_INVALIDATOR", &[("ALLOWED_TYRES_OUT", "-1".into())]);
+    section(
+        "CAR_0",
+        &[
+            ("SETUP", String::new()),
+            ("SKIN", req.skin_id.clone()),
+            // "-" means "the player car from [RACE] MODEL".
+            ("MODEL", "-".into()),
+            ("MODEL_CONFIG", String::new()),
+            ("BALLAST", "0".into()),
+            ("RESTRICTOR", "0".into()),
+            ("DRIVER_NAME", req.driver_name.clone()),
+            ("NATIONALITY", req.nationality.clone()),
+            ("NATION_CODE", req.nationality.clone()),
+        ],
+    );
+    for i in 1..=opponents {
+        let skin = if req.opponent_skins.is_empty() {
+            req.skin_id.clone()
+        } else {
+            req.opponent_skins[(i as usize - 1) % req.opponent_skins.len()].clone()
+        };
+        section(
+            &format!("CAR_{i}"),
+            &[
+                ("SETUP", String::new()),
+                ("SKIN", skin),
+                ("MODEL", req.car_id.clone()),
+                ("MODEL_CONFIG", String::new()),
+                ("BALLAST", "0".into()),
+                ("RESTRICTOR", "0".into()),
+                ("AI_LEVEL", ai_level.to_string()),
+                ("DRIVER_NAME", format!("AI {i}")),
+                ("NATIONALITY", String::new()),
+                ("NATION_CODE", String::new()),
+            ],
+        );
+    }
+
+    let mut session_kv = vec![
+        ("NAME", session_name.to_string()),
+        ("TYPE", session_type.to_string()),
+        ("DURATION_MINUTES", "0".into()),
+        ("SPAWN_SET", spawn.to_string()),
+    ];
+    if is_race {
+        session_kv.push(("LAPS", laps.to_string()));
+    }
+    section("SESSION_0", &session_kv);
+
+    // CSP reads its extra keys from [LIGHTING], where Content Manager writes them too.
+    let mut lighting = vec![
+        (
+            "SUN_ANGLE",
+            format!("{:.2}", sun_angle(req.time_of_day_min)),
+        ),
+        ("TIME_MULT", "1.0".into()),
+        ("CLOUD_SPEED", "0.200".into()),
+        (
+            "__CM_UNCLAMPED_SUN_ANGLE",
+            format!("{:.2}", unclamped_sun_angle(req.time_of_day_min)),
+        ),
+    ];
+    if let Some(t) = req.weather_type {
+        lighting.push(("__CM_WEATHER_TYPE", t.to_string()));
+    }
+    if let Some(c) = req.weather_controller.as_deref().filter(|c| !c.is_empty()) {
+        lighting.push(("__CM_WEATHER_CONTROLLER", c.to_string()));
+    }
+    // Date plus the chosen time of day, and tell CSP to take the time from it. Without
+    // these, Weather FX starts at the wall-clock time (seen in a real CSP log), whatever
+    // the weather controller. Vanilla AC ignores both keys.
+    if let Some(day) = req.session_day {
+        let minutes = i64::from(req.time_of_day_min % (24 * 60));
+        lighting.push(("__CM_DATE", (day + minutes * 60).to_string()));
+        lighting.push(("__CM_DATE_USE_TIME", "1".into()));
+    }
+    section("LIGHTING", &lighting);
+    section("WEATHER", &[("NAME", req.weather.clone())]);
+    let road = req.road_c.unwrap_or_else(|| {
+        road_temperature(req.time_of_day_min, req.ambient_c as f32, 1.0).round() as i32
+    });
+    section(
+        "TEMPERATURE",
+        &[
+            ("AMBIENT", req.ambient_c.to_string()),
+            ("ROAD", road.to_string()),
+        ],
+    );
+    section(
+        "WIND",
+        &[
+            ("SPEED_KMH_MIN", "0".into()),
+            ("SPEED_KMH_MAX", "0".into()),
+            ("DIRECTION_DEG", "0".into()),
+        ],
+    );
+    let (start, randomness, lap_gain, transfer) = req.grip.dynamic_track();
+    section(
+        "DYNAMIC_TRACK",
+        &[
+            ("SESSION_START", start.to_string()),
+            ("RANDOMNESS", randomness.to_string()),
+            ("LAP_GAIN", lap_gain.to_string()),
+            ("SESSION_TRANSFER", transfer.to_string()),
+        ],
+    );
+    section(
+        "GROOVE",
+        &[
+            ("VIRTUAL_LAPS", "10".into()),
+            ("MAX_LAPS", "30".into()),
+            ("STARTING_LAPS", "0".into()),
+        ],
+    );
+    section(
+        "GHOST_CAR",
+        &[
+            ("RECORDING", "1".into()),
+            ("PLAYING", "1".into()),
+            ("SECONDS_ADVANTAGE", "0".into()),
+            ("LOAD", "1".into()),
+            ("FILE", String::new()),
+            ("ENABLED", "0".into()),
+        ],
+    );
+    s
+}
+
+/// `cfg/race.ini` inside the AC Documents folder.
+pub fn race_ini_path(docs_dir: &Path) -> PathBuf {
+    docs_dir.join("cfg").join("race.ini")
+}
+
+/// `out/race_out.json` inside the AC Documents folder.
+pub fn race_out_path(docs_dir: &Path) -> PathBuf {
+    docs_dir.join("out").join("race_out.json")
+}
+
+/// Write `race.ini` atomically (temp file + rename).
+pub fn write_race_ini(docs_dir: &Path, req: &DriveRequest) -> io::Result<()> {
+    let path = race_ini_path(docs_dir);
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let tmp = path.with_extension("ini.scrutineer-tmp");
+    fs::write(&tmp, race_ini(req))?;
+    fs::rename(&tmp, &path)
+}
+
+/// Driver name and nationality from the existing `race.ini` (written by any launcher),
+/// so Quick Drive keeps the identity the player already uses.
+pub fn read_driver_identity(docs_dir: &Path) -> Option<(String, String)> {
+    let raw = fs::read(race_ini_path(docs_dir)).ok()?;
+    let text = String::from_utf8_lossy(&raw);
+    let mut in_car0 = false;
+    let (mut name, mut nat) = (None, String::new());
+    for line in text.lines() {
+        let line = line.trim();
+        if line.starts_with('[') {
+            in_car0 = line.eq_ignore_ascii_case("[CAR_0]");
+            continue;
+        }
+        if !in_car0 {
+            continue;
+        }
+        if let Some((k, v)) = line.split_once('=') {
+            match k.trim() {
+                "DRIVER_NAME" if !v.trim().is_empty() => name = Some(v.trim().to_string()),
+                "NATIONALITY" => nat = v.trim().to_string(),
+                _ => {}
+            }
+        }
+    }
+    name.map(|n| (n, nat))
+}
+
+/// Installed weather presets (`content/weather/*`), sorted.
+pub fn list_weathers(install_dir: &Path) -> Vec<String> {
+    let Ok(entries) = fs::read_dir(install_dir.join("content").join("weather")) else {
+        return Vec::new();
+    };
+    let mut out: Vec<String> = entries
+        .filter_map(Result::ok)
+        .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .collect();
+    out.sort_unstable_by_key(|w| w.to_ascii_lowercase());
+    out
+}
+
+/// Turn a weather folder name into a label: `sol_05_broken_clouds` → `Broken clouds (Sol)`.
+pub fn weather_label(id: &str) -> String {
+    let (rest, suffix) = match id.strip_prefix("sol_") {
+        Some(r) => (r, " (Sol)"),
+        None => (id, ""),
+    };
+    let words: Vec<&str> = rest
+        .split('_')
+        .filter(|w| !w.chars().all(|c| c.is_ascii_digit()))
+        .collect();
+    let mut label = words.join(" ");
+    if let Some(first) = label.get(..1) {
+        label = first.to_uppercase() + &label[1..];
+    }
+    if label.is_empty() {
+        id.to_string()
+    } else {
+        label + suffix
+    }
+}
+
+#[derive(Debug)]
+pub enum LaunchError {
+    /// `acs.exe` (or `acs_x86.exe`) is not in the install folder.
+    GameExeMissing(PathBuf),
+    WriteRaceIni(io::Error),
+    Spawn(io::Error),
+}
+
+impl std::fmt::Display for LaunchError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::GameExeMissing(dir) => write!(f, "acs.exe was not found in {}", dir.display()),
+            Self::WriteRaceIni(e) => write!(f, "could not write race.ini ({e})"),
+            Self::Spawn(e) => write!(f, "could not start the game ({e})"),
+        }
+    }
+}
+
+impl std::error::Error for LaunchError {}
+
+/// A running game process started by [`launch`].
+pub struct RunningGame {
+    child: Child,
+    started: SystemTime,
+}
+
+/// Result of one session, read after the game exits.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct DriveOutcome {
+    pub exit_code: Option<i32>,
+    /// Best valid lap of the player in milliseconds.
+    pub best_lap_ms: Option<u32>,
+    /// Laps the player completed (valid or not).
+    pub laps_completed: u32,
+}
+
+/// Unix seconds at the start of `now`'s (UTC) day.
+pub fn today_unix_day(now: SystemTime) -> i64 {
+    const DAY: i64 = 24 * 60 * 60;
+    let secs = now
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
+    secs - secs.rem_euclid(DAY)
+}
+
+/// Write `race.ini` and start the game.
+pub fn launch(
+    install_dir: &Path,
+    docs_dir: &Path,
+    req: &DriveRequest,
+) -> Result<RunningGame, LaunchError> {
+    let exe = ["acs.exe", "acs_x86.exe"]
+        .iter()
+        .map(|n| install_dir.join(n))
+        .find(|p| p.is_file())
+        .ok_or_else(|| LaunchError::GameExeMissing(install_dir.to_path_buf()))?;
+    let mut req = req.clone();
+    if req.session_day.is_none() {
+        req.session_day = Some(today_unix_day(SystemTime::now()));
+    }
+    write_race_ini(docs_dir, &req).map_err(LaunchError::WriteRaceIni)?;
+    let started = SystemTime::now();
+    let child = Command::new(exe)
+        .current_dir(install_dir)
+        .env("SteamAppId", AC_STEAM_APP_ID)
+        .env("SteamGameId", AC_STEAM_APP_ID)
+        .spawn()
+        .map_err(LaunchError::Spawn)?;
+    Ok(RunningGame { child, started })
+}
+
+impl RunningGame {
+    /// Block until the game exits, then read this session's result.
+    pub fn wait(mut self, docs_dir: &Path) -> DriveOutcome {
+        let exit_code = self.child.wait().ok().and_then(|s| s.code());
+        let path = race_out_path(docs_dir);
+        // Ignore a results file left over from an earlier session.
+        let fresh = fs::metadata(&path)
+            .and_then(|m| m.modified())
+            .is_ok_and(|m| m >= self.started);
+        let (best_lap_ms, laps_completed) = if fresh {
+            fs::read_to_string(&path)
+                .ok()
+                .map(|raw| parse_race_out(&raw))
+                .unwrap_or_default()
+        } else {
+            (None, 0)
+        };
+        DriveOutcome {
+            exit_code,
+            best_lap_ms,
+            laps_completed,
+        }
+    }
+}
+
+/// Best valid lap (ms) and completed-lap count for the player (car 0) in `race_out.json`.
+/// Invalid (cut) laps are stored with `"time": -1`.
+pub fn parse_race_out(raw: &str) -> (Option<u32>, u32) {
+    let Ok(json) = serde_json::from_str::<serde_json::Value>(raw.trim_start_matches('\u{feff}'))
+    else {
+        return (None, 0);
+    };
+    let mut best: Option<u32> = None;
+    let mut count = 0u32;
+    let sessions = json["sessions"]
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or(&[]);
+    for session in sessions {
+        let laps = session["laps"].as_array().map(Vec::as_slice).unwrap_or(&[]);
+        for lap in laps.iter().filter(|l| l["car"].as_i64() == Some(0)) {
+            count += 1;
+            if let Some(t) = lap["time"].as_i64().filter(|&t| t > 0) {
+                let t = t as u32;
+                best = Some(best.map_or(t, |b| b.min(t)));
+            }
+        }
+    }
+    (best, count)
+}
+
+/// `83456` → `"1:23.456"`.
+pub fn format_lap(ms: u32) -> String {
+    format!("{}:{:02}.{:03}", ms / 60_000, (ms / 1000) % 60, ms % 1000)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ini_value<'a>(ini: &'a str, section: &str, key: &str) -> Option<&'a str> {
+        let mut in_section = false;
+        for line in ini.lines() {
+            if line.starts_with('[') {
+                in_section = line == format!("[{section}]");
+            } else if in_section
+                && let Some((k, v)) = line.split_once('=')
+                && k == key
+            {
+                return Some(v);
+            }
+        }
+        None
+    }
+
+    fn req() -> DriveRequest {
+        DriveRequest {
+            car_id: "ks_ferrari_488_gt3".into(),
+            skin_id: "00_official".into(),
+            track_id: "ks_highlands".into(),
+            layout_id: Some("layout_drift".into()),
+            driver_name: "Tester".into(),
+            nationality: "HUN".into(),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn practice_ini_has_player_car_track_and_inactive_modes() {
+        let ini = race_ini(&req());
+        assert_eq!(ini_value(&ini, "RACE", "MODEL"), Some("ks_ferrari_488_gt3"));
+        assert_eq!(ini_value(&ini, "RACE", "TRACK"), Some("ks_highlands"));
+        assert_eq!(
+            ini_value(&ini, "RACE", "CONFIG_TRACK"),
+            Some("layout_drift")
+        );
+        assert_eq!(ini_value(&ini, "RACE", "CARS"), Some("1"));
+        assert_eq!(ini_value(&ini, "CAR_0", "MODEL"), Some("-"));
+        assert_eq!(ini_value(&ini, "CAR_0", "DRIVER_NAME"), Some("Tester"));
+        assert_eq!(ini_value(&ini, "SESSION_0", "TYPE"), Some("1"));
+        assert_eq!(ini_value(&ini, "SESSION_0", "SPAWN_SET"), Some("PIT"));
+        assert_eq!(ini_value(&ini, "REMOTE", "ACTIVE"), Some("0"));
+        assert_eq!(ini_value(&ini, "REPLAY", "ACTIVE"), Some("0"));
+        assert_eq!(ini_value(&ini, "LIGHTING", "SUN_ANGLE"), Some("0.00"));
+        assert!(ini_value(&ini, "CAR_1", "MODEL").is_none());
+    }
+
+    #[test]
+    fn race_ini_adds_ai_cars_and_laps() {
+        let mut r = req();
+        r.mode = SessionMode::Race;
+        r.laps = 3;
+        r.opponents = 2;
+        r.ai_level = 120;
+        r.opponent_skins = vec!["01_red".into()];
+        let ini = race_ini(&r);
+        assert_eq!(ini_value(&ini, "RACE", "CARS"), Some("3"));
+        assert_eq!(ini_value(&ini, "RACE", "RACE_LAPS"), Some("3"));
+        assert_eq!(ini_value(&ini, "RACE", "AI_LEVEL"), Some("100"));
+        assert_eq!(ini_value(&ini, "SESSION_0", "TYPE"), Some("3"));
+        assert_eq!(ini_value(&ini, "SESSION_0", "LAPS"), Some("3"));
+        assert_eq!(ini_value(&ini, "SESSION_0", "SPAWN_SET"), Some("START"));
+        assert_eq!(
+            ini_value(&ini, "CAR_2", "MODEL"),
+            Some("ks_ferrari_488_gt3")
+        );
+        assert_eq!(ini_value(&ini, "CAR_2", "SKIN"), Some("01_red"));
+    }
+
+    #[test]
+    fn single_layout_track_has_empty_config() {
+        let mut r = req();
+        r.layout_id = None;
+        assert_eq!(ini_value(&race_ini(&r), "RACE", "CONFIG_TRACK"), Some(""));
+    }
+
+    #[test]
+    fn today_is_floored_to_utc_midnight() {
+        use std::time::Duration;
+        let t = SystemTime::UNIX_EPOCH + Duration::from_secs(1_796_256_000 + 74_464);
+        assert_eq!(today_unix_day(t), 1_796_256_000);
+    }
+
+    #[test]
+    fn sun_angle_matches_ac_convention() {
+        assert_eq!(sun_angle(13 * 60), 0.0);
+        assert_eq!(sun_angle(12 * 60), -16.0);
+        assert_eq!(sun_angle(8 * 60), -80.0);
+        assert_eq!(sun_angle(23 * 60), 80.0);
+        assert_eq!(unclamped_sun_angle(22 * 60), 144.0);
+        assert_eq!(unclamped_sun_angle(5 * 60), -128.0);
+    }
+
+    #[test]
+    fn csp_conditions_and_grip_are_written() {
+        let mut r = req();
+        r.time_of_day_min = 21 * 60;
+        r.weather = "sol_35_rain".into();
+        r.weather_type = Some(7);
+        r.weather_controller = Some(PURE_CONTROLLER.into());
+        r.road_c = Some(18);
+        r.grip = TrackGrip::Green;
+        let ini = race_ini(&r);
+        assert_eq!(ini_value(&ini, "LIGHTING", "SUN_ANGLE"), Some("80.00"));
+        assert_eq!(
+            ini_value(&ini, "LIGHTING", "__CM_UNCLAMPED_SUN_ANGLE"),
+            Some("128.00")
+        );
+        assert_eq!(ini_value(&ini, "LIGHTING", "__CM_WEATHER_TYPE"), Some("7"));
+        assert_eq!(
+            ini_value(&ini, "LIGHTING", "__CM_WEATHER_CONTROLLER"),
+            Some("pureCtrl")
+        );
+        assert_eq!(ini_value(&ini, "TEMPERATURE", "ROAD"), Some("18"));
+        assert_eq!(
+            ini_value(&ini, "DYNAMIC_TRACK", "SESSION_START"),
+            Some("95")
+        );
+        assert_eq!(ini_value(&ini, "DYNAMIC_TRACK", "LAP_GAIN"), Some("132"));
+
+        // Vanilla request: no CSP weather keys.
+        let plain = race_ini(&req());
+        assert!(ini_value(&plain, "LIGHTING", "__CM_WEATHER_TYPE").is_none());
+        assert!(ini_value(&plain, "LIGHTING", "__CM_WEATHER_CONTROLLER").is_none());
+        assert_eq!(
+            ini_value(&plain, "DYNAMIC_TRACK", "SESSION_START"),
+            Some("100")
+        );
+    }
+
+    #[test]
+    fn parses_best_valid_lap_ignoring_cuts_and_other_cars() {
+        let raw = r#"{"sessions":[{"laps":[
+            {"car":0,"time":-1},
+            {"car":0,"time":93456},
+            {"car":1,"time":80000},
+            {"car":0,"time":91234}
+        ]}]}"#;
+        assert_eq!(parse_race_out(raw), (Some(91234), 3));
+        assert_eq!(parse_race_out("not json"), (None, 0));
+        assert_eq!(format_lap(91234), "1:31.234");
+    }
+
+    #[test]
+    fn weather_labels_are_readable() {
+        assert_eq!(weather_label("3_clear"), "Clear");
+        assert_eq!(weather_label("sol_05_broken_clouds"), "Broken clouds (Sol)");
+    }
+
+    #[test]
+    fn reads_identity_and_writes_race_ini() {
+        let unique = SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let docs = std::env::temp_dir().join(format!("scrutineer_launch_{unique}"));
+        fs::create_dir_all(docs.join("cfg")).unwrap();
+        fs::write(
+            race_ini_path(&docs),
+            "[RACE]\nMODEL=x\n\n[CAR_0]\nDRIVER_NAME=likeBloodMoon\nNATIONALITY=ITA\n",
+        )
+        .unwrap();
+        assert_eq!(
+            read_driver_identity(&docs),
+            Some(("likeBloodMoon".into(), "ITA".into()))
+        );
+
+        write_race_ini(&docs, &req()).unwrap();
+        let written = fs::read_to_string(race_ini_path(&docs)).unwrap();
+        assert_eq!(ini_value(&written, "RACE", "TRACK"), Some("ks_highlands"));
+        let _ = fs::remove_dir_all(&docs);
+    }
+}

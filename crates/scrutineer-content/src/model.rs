@@ -1,7 +1,9 @@
 use std::path::PathBuf;
 use std::time::Duration;
 
-#[derive(Debug, Clone, Default)]
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct CarSpecs {
     pub bhp: String,
     pub torque: String,
@@ -14,14 +16,14 @@ pub struct CarSpecs {
     pub weight_num: Option<f32>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Skin {
     pub id: String,
     pub name: String,
     pub preview: Option<PathBuf>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Car {
     pub id: String,
     pub dir: PathBuf,
@@ -39,11 +41,13 @@ pub struct Car {
     pub torque_curve: Vec<(f32, f32)>,
     pub skins: Vec<Skin>,
     pub preview: Option<PathBuf>,
+    #[serde(default)]
+    pub badge: Option<PathBuf>,
     /// Precomputed haystack for zero-allocation fuzzy matching.
     pub search_text: String,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TrackLayout {
     pub id: String,
     pub name: String,
@@ -55,7 +59,7 @@ pub struct TrackLayout {
     pub outline: Option<PathBuf>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Track {
     pub id: String,
     pub dir: PathBuf,
@@ -81,4 +85,5 @@ pub struct ScanReport {
     pub tracks: Vec<Track>,
     pub warnings: Vec<String>,
     pub elapsed: Duration,
+    pub cache_hits: usize,
 }
