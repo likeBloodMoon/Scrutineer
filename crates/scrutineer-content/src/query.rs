@@ -700,10 +700,8 @@ fn parse_range_token(tok: &str, field: &str) -> Option<(char, f32)> {
         ('<', s)
     } else if let Some(s) = rest.strip_prefix('>') {
         ('>', s)
-    } else if let Some(s) = rest.strip_prefix('<') {
-        ('<', s)
     } else {
-        return None;
+        ('<', rest.strip_prefix('<')?)
     };
     let num = num_str.trim().parse::<f32>().ok()?;
     Some((op, num))
