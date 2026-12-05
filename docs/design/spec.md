@@ -172,7 +172,7 @@ All UI code lives in `scrutineer-ui` and receives state from `scrutineer-core` v
 
 ---
 
-### 3.5 Online Server Browser — *Draft*
+### 3.5 Online Server Browser
 - **Layout:**
   - Top bar: Sub-views (`All` · `Favourites` · `Recent`), live search, filter chips (`Hide empty`, `Hide full`, `Hide password`, `Have all content`).
   - Main table (virtualized rows, tabular numbers): `Ping (ms)` · `Server Name` · `Track` · `Classes` · `Players (12/24)` · `Lock` · `Content Status` (`Ready` green / `Missing 2` warning).
@@ -274,6 +274,6 @@ All UI code lives in `scrutineer-ui` and receives state from `scrutineer-core` v
 
 Screens marked **Draft** above depend on technical details that have not been verified against the game or upstream source yet:
 
-1. **Kunos lobby list fields (Online Server Browser — Section 3.5):** The columns and missing-content check assume the Kunos lobby endpoint returns per-server car IDs, track/layout IDs, player/slot counts, and password flags. Exact endpoint URLs, field names, and download-link availability must be confirmed from Content Manager's source (`gro-ove/actools`) before Phase 4 implementation.
-2. **Race launch mechanism (Drive Again & Quick Drive — Section 3.2):** *Verified on Windows in Phase 2 (`scrutineer-launch` golden `race.ini` tests + real-game smoke test with CSP/Pure conditions). Linux/Proton direct launch remains to be verified on Linux/Steam Deck.*
+1. **Kunos lobby list fields (Online Server Browser — Section 3.5):** *Verified in Phase 4 from Content Manager's `ServerInformationComplete.cs` (`gro-ove/actools`) and the stock AC launcher's `ac.utils.js`: lobby and `/INFO` JSON expose `ip`, `port`, `cport` (HTTP port), `tport`, `name`, `track` (often `track-layout`), `cars[]`, `clients`, `maxclients`, `pass`, `timeofday`, `session`, `sessiontypes`, `durations`, `timeleft`, and `country[]`. Because the public lobby endpoint can be unreachable or return HTML, Scrutineer caches the last fetched list and supports direct `ip:http_port` server probing via `/INFO`.*
+2. **Race launch mechanism (Drive Again & Quick Drive — Section 3.2):** *Verified on Windows in Phase 2 (`scrutineer-launch` golden `race.ini` tests + real-game smoke test with CSP/Pure conditions, plus `[REMOTE]` online join in Phase 4). Linux/Proton direct launch remains to be verified on Linux/Steam Deck.*
 
