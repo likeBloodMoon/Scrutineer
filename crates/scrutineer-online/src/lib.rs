@@ -70,6 +70,13 @@ pub struct OnlineFetchResult {
     pub notice: Option<String>,
 }
 
+/// Load previously cached servers from disk for instant display while refreshing.
+pub fn load_cached_servers(cache_path: &Path) -> Option<Vec<ServerInfo>> {
+    let raw = fs::read_to_string(cache_path).ok()?;
+    let servers: Vec<ServerInfo> = serde_json::from_str(&raw).ok()?;
+    (!servers.is_empty()).then_some(servers)
+}
+
 /// Fetch servers from Kunos lobby, caching results locally and falling back gracefully if offline.
 ///
 /// Kunos's lobby requires `User-Agent: Assetto Corsa Launcher` and `?guid=<steam64_id>`.
@@ -261,6 +268,25 @@ pub fn parse_server_json_slots(raw: &str) -> Result<Vec<ServerSlot>, serde_json:
         .collect())
 }
 
+/// Probe TCP connect RTT in parallel across the top `limit` servers, returning `(server_key, ping_ms)`.
+pub fn probe_pings_list(servers: &[ServerInfo], limit: usize) -> Vec<(String, u32)> {
+    let end = servers.len().min(limit);
+    servers[..end]
+        .par_iter()
+        .filter_map(|srv| {
+            let addr_str = format!("{}:{}", srv.ip, srv.cport);
+            let mut addrs = addr_str.to_socket_addrs().ok()?;
+            let addr: SocketAddr = addrs.next()?;
+            let t0 = Instant::now();
+            if TcpStream::connect_timeout(&addr, Duration::from_millis(450)).is_ok() {
+                Some((srv.key(), t0.elapsed().as_millis().min(9999) as u32))
+            } else {
+                None
+            }
+        })
+        .collect()
+}
+
 /// Probe TCP connect RTT in parallel across the top `limit` servers.
 pub fn probe_pings(servers: &mut [ServerInfo], limit: usize) {
     let end = servers.len().min(limit);
@@ -274,7 +300,7 @@ pub fn probe_pings(servers: &mut [ServerInfo], limit: usize) {
             return;
         };
         let t0 = Instant::now();
-        if TcpStream::connect_timeout(&addr, Duration::from_millis(750)).is_ok() {
+        if TcpStream::connect_timeout(&addr, Duration::from_millis(450)).is_ok() {
             srv.ping_ms = Some(t0.elapsed().as_millis().min(9999) as u32);
         }
     });

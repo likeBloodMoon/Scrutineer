@@ -662,26 +662,40 @@ impl ScrutineerUi {
             });
         }
 
-        // 6. Cars on Server (with installed car thumbnails + free slot counts)
+        // 6. Cars on Server (installed cars with free slots on top, sorted by most free slots)
         if !srv.cars.is_empty() {
             ui.add_space(Spacing::LG);
+            let avail_count = srv
+                .cars
+                .iter()
+                .filter(|cid| installed_cars.contains(cid.as_str()) && has_free(cid.as_str()))
+                .count();
+            let header = if live.is_some() {
+                format!("Cars ({} · {avail_count} available)", srv.cars.len())
+            } else {
+                format!("Cars ({})", srv.cars.len())
+            };
             ui.label(
-                RichText::new(format!("Cars ({})", srv.cars.len()))
+                RichText::new(header)
                     .font(FontId::new(TypeScale::SUBHEAD, semibold_family()))
                     .color(p.text_primary),
             );
             ui.add_space(Spacing::SM);
 
-            // Show installed cars with free slots first so the player can pick immediately.
+            // Show installed cars with free slots first (most free slots first), then full, then missing.
             let mut sorted_cars: Vec<&String> = srv.cars.iter().collect();
             sorted_cars.sort_by_key(|cid| {
                 let installed = installed_cars.contains(cid.as_str());
-                let free = has_free(cid.as_str());
-                match (installed, free) {
+                let free_count = slot_counts
+                    .get(cid.as_str())
+                    .map(|(free, _)| *free)
+                    .unwrap_or(1);
+                let tier = match (installed, free_count > 0) {
                     (true, true) => 0u8,
                     (true, false) => 1u8,
                     (false, _) => 2u8,
-                }
+                };
+                (tier, std::cmp::Reverse(free_count))
             });
 
             let visible_cars = if self.online_ui.show_all_cars {

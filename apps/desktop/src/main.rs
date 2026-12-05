@@ -48,7 +48,9 @@ enum ModJobResult {
 }
 
 enum OnlineJobResult {
+    Cached(Vec<ServerInfo>),
     Refreshed(OnlineFetchResult),
+    Pings(Vec<(String, u32)>),
     Direct(Result<ServerInfo, String>),
 }
 
@@ -425,36 +427,48 @@ impl DesktopApp {
         let Some(rx) = &self.online_rx else {
             return;
         };
-        match rx.try_recv() {
-            Ok(result) => {
-                self.online_loading = false;
-                self.online_rx = None;
-                match result {
-                    OnlineJobResult::Refreshed(res) => {
-                        self.online_servers = res.servers;
-                        self.online_notice = res.notice;
-                    }
-                    OnlineJobResult::Direct(Ok(srv)) => {
-                        let key = srv.key();
-                        if let Some(existing) =
-                            self.online_servers.iter_mut().find(|s| s.key() == key)
-                        {
-                            *existing = srv;
-                        } else {
-                            self.online_servers.insert(0, srv);
-                        }
-                        self.online_notice = None;
-                    }
-                    OnlineJobResult::Direct(Err(e)) => {
-                        self.online_notice = Some(e);
+        loop {
+            match rx.try_recv() {
+                Ok(OnlineJobResult::Cached(servers)) => {
+                    if self.online_servers.is_empty() {
+                        self.online_servers = servers;
                     }
                 }
+                Ok(OnlineJobResult::Refreshed(res)) => {
+                    self.online_servers = res.servers;
+                    self.online_notice = res.notice;
+                    self.online_loading = false;
+                }
+                Ok(OnlineJobResult::Pings(pings)) => {
+                    let map: std::collections::HashMap<String, u32> = pings.into_iter().collect();
+                    for srv in &mut self.online_servers {
+                        if let Some(&ms) = map.get(&srv.key()) {
+                            srv.ping_ms = Some(ms);
+                        }
+                    }
+                }
+                Ok(OnlineJobResult::Direct(Ok(srv))) => {
+                    let key = srv.key();
+                    if let Some(existing) = self.online_servers.iter_mut().find(|s| s.key() == key)
+                    {
+                        *existing = srv;
+                    } else {
+                        self.online_servers.insert(0, srv);
+                    }
+                    self.online_notice = None;
+                    self.online_loading = false;
+                }
+                Ok(OnlineJobResult::Direct(Err(e))) => {
+                    self.online_notice = Some(e);
+                    self.online_loading = false;
+                }
+                Err(TryRecvError::Disconnected) => {
+                    self.online_loading = false;
+                    self.online_rx = None;
+                    break;
+                }
+                Err(TryRecvError::Empty) => break,
             }
-            Err(TryRecvError::Disconnected) => {
-                self.online_loading = false;
-                self.online_rx = None;
-            }
-            Err(TryRecvError::Empty) => {}
         }
     }
 
@@ -473,10 +487,24 @@ impl DesktopApp {
         self.online_fetched_once = true;
         self.online_rx = Some(rx);
         thread::spawn(move || {
-            let mut res = scrutineer_online::fetch_servers(cache.as_deref(), steam_id.as_deref());
-            scrutineer_online::probe_pings(&mut res.servers, 80);
+            // 1. Instantly show cached servers if available while live list downloads.
+            if let Some(cp) = cache.as_deref()
+                && let Some(cached) = scrutineer_online::load_cached_servers(cp)
+            {
+                let _ = tx.send(OnlineJobResult::Cached(cached));
+                ctx_clone.request_repaint();
+            }
+            // 2. Fetch live server list and send immediately (don't block on pings).
+            let res = scrutineer_online::fetch_servers(cache.as_deref(), steam_id.as_deref());
+            let servers_for_ping = res.servers.clone();
             let _ = tx.send(OnlineJobResult::Refreshed(res));
             ctx_clone.request_repaint();
+            // 3. Stream parallel TCP ping probes in the background.
+            if !servers_for_ping.is_empty() {
+                let pings = scrutineer_online::probe_pings_list(&servers_for_ping, 80);
+                let _ = tx.send(OnlineJobResult::Pings(pings));
+                ctx_clone.request_repaint();
+            }
         });
     }
 
