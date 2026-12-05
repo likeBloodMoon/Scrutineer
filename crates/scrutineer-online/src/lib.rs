@@ -103,7 +103,10 @@ pub fn fetch_servers(cache_path: Option<&Path>, steam_id: Option<&str>) -> Onlin
                         let _ = fs::create_dir_all(parent);
                     }
                     if let Ok(json) = serde_json::to_string(&servers) {
-                        let _ = fs::write(cp, json);
+                        let tmp = cp.with_extension("json.tmp");
+                        if fs::write(&tmp, json).is_ok() {
+                            let _ = fs::rename(&tmp, cp);
+                        }
                     }
                 }
                 return OnlineFetchResult {
@@ -268,42 +271,24 @@ pub fn parse_server_json_slots(raw: &str) -> Result<Vec<ServerSlot>, serde_json:
         .collect())
 }
 
+/// Probe TCP connect RTT for a single server (`ip:cport`).
+pub fn probe_ping(ip: &str, cport: u16) -> Option<u32> {
+    let addr_str = format!("{ip}:{cport}");
+    let mut addrs = addr_str.to_socket_addrs().ok()?;
+    let addr: SocketAddr = addrs.next()?;
+    let t0 = Instant::now();
+    TcpStream::connect_timeout(&addr, Duration::from_millis(450))
+        .ok()
+        .map(|_| t0.elapsed().as_millis().min(9999) as u32)
+}
+
 /// Probe TCP connect RTT in parallel across the top `limit` servers, returning `(server_key, ping_ms)`.
 pub fn probe_pings_list(servers: &[ServerInfo], limit: usize) -> Vec<(String, u32)> {
     let end = servers.len().min(limit);
     servers[..end]
         .par_iter()
-        .filter_map(|srv| {
-            let addr_str = format!("{}:{}", srv.ip, srv.cport);
-            let mut addrs = addr_str.to_socket_addrs().ok()?;
-            let addr: SocketAddr = addrs.next()?;
-            let t0 = Instant::now();
-            if TcpStream::connect_timeout(&addr, Duration::from_millis(450)).is_ok() {
-                Some((srv.key(), t0.elapsed().as_millis().min(9999) as u32))
-            } else {
-                None
-            }
-        })
+        .filter_map(|srv| probe_ping(&srv.ip, srv.cport).map(|ms| (srv.key(), ms)))
         .collect()
-}
-
-/// Probe TCP connect RTT in parallel across the top `limit` servers.
-pub fn probe_pings(servers: &mut [ServerInfo], limit: usize) {
-    let end = servers.len().min(limit);
-    let slice = &mut servers[..end];
-    slice.par_iter_mut().for_each(|srv| {
-        let addr_str = format!("{}:{}", srv.ip, srv.cport);
-        let Ok(mut addrs) = addr_str.to_socket_addrs() else {
-            return;
-        };
-        let Some(addr): Option<SocketAddr> = addrs.next() else {
-            return;
-        };
-        let t0 = Instant::now();
-        if TcpStream::connect_timeout(&addr, Duration::from_millis(450)).is_ok() {
-            srv.ping_ms = Some(t0.elapsed().as_millis().min(9999) as u32);
-        }
-    });
 }
 
 /// Check which cars and track a server requires that are missing from the local library.

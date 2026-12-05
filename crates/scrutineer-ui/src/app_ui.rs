@@ -250,6 +250,7 @@ pub struct UiSnapshot<'a> {
     /// Active undoable toast message (e.g. "Disabled Nissan Skyline").
     pub undo_toast: Option<&'a str>,
     /// Online servers from the lobby or direct probe.
+    pub online_generation: u64,
     pub online_servers: &'a [ServerInfo],
     pub online_loading: bool,
     pub online_notice: Option<&'a str>,
@@ -1462,6 +1463,7 @@ mod tests {
                 installing: false,
                 install_error: None,
                 undo_toast: None,
+                online_generation: 0,
                 online_servers: &[],
                 online_loading: false,
                 online_notice: None,

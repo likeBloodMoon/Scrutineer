@@ -19,8 +19,14 @@ const MAX_PENDING: usize = 96;
 /// Request stack shared with the decode workers. Workers take the NEWEST request first,
 /// so whatever is on screen right now decodes before stale requests from earlier frames.
 #[derive(Default)]
+struct QueueState {
+    pending: VecDeque<PathBuf>,
+    closed: bool,
+}
+
+#[derive(Default)]
 struct RequestQueue {
-    pending: Mutex<VecDeque<PathBuf>>,
+    state: Mutex<QueueState>,
     ready: Condvar,
 }
 
@@ -125,8 +131,8 @@ impl ThumbCache {
     }
 
     pub fn clear(&mut self) {
-        if let Ok(mut pending) = self.queue.pending.lock() {
-            pending.clear();
+        if let Ok(mut st) = self.queue.state.lock() {
+            st.pending.clear();
         }
         self.in_flight.clear();
         self.entries.clear();
@@ -151,28 +157,44 @@ impl ThumbCache {
     }
 }
 
+impl Drop for ThumbCache {
+    fn drop(&mut self) {
+        if let Ok(mut st) = self.queue.state.lock() {
+            st.closed = true;
+            st.pending.clear();
+        }
+        self.queue.ready.notify_all();
+    }
+}
+
 impl RequestQueue {
     /// Queue a request; returns requests dropped to stay within `MAX_PENDING`.
     fn push(&self, path: PathBuf) -> Vec<PathBuf> {
-        let Ok(mut pending) = self.pending.lock() else {
+        let Ok(mut st) = self.state.lock() else {
             return Vec::new();
         };
-        pending.push_back(path);
-        let excess = pending.len().saturating_sub(MAX_PENDING);
-        let dropped = pending.drain(..excess).collect();
-        drop(pending);
+        if st.closed {
+            return Vec::new();
+        }
+        st.pending.push_back(path);
+        let excess = st.pending.len().saturating_sub(MAX_PENDING);
+        let dropped = st.pending.drain(..excess).collect();
+        drop(st);
         self.ready.notify_one();
         dropped
     }
 
-    /// Block until a request is available and return the newest one.
+    /// Block until a request is available and return the newest one, or `None` when closed.
     fn pop_newest(&self) -> Option<PathBuf> {
-        let mut pending = self.pending.lock().ok()?;
+        let mut st = self.state.lock().ok()?;
         loop {
-            if let Some(path) = pending.pop_back() {
+            if st.closed {
+                return None;
+            }
+            if let Some(path) = st.pending.pop_back() {
                 return Some(path);
             }
-            pending = self.ready.wait(pending).ok()?;
+            st = self.ready.wait(st).ok()?;
         }
     }
 }

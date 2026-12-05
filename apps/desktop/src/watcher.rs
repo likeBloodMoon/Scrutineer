@@ -28,10 +28,10 @@ impl LibraryWatcher {
         let cars = ac_install_dir.join("content").join("cars");
         let tracks = ac_install_dir.join("content").join("tracks");
         if cars.is_dir() {
-            let _ = watcher.watch(&cars, RecursiveMode::NonRecursive);
+            let _ = watcher.watch(&cars, RecursiveMode::Recursive);
         }
         if tracks.is_dir() {
-            let _ = watcher.watch(&tracks, RecursiveMode::NonRecursive);
+            let _ = watcher.watch(&tracks, RecursiveMode::Recursive);
         }
 
         thread::spawn(move || {

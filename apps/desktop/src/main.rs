@@ -5,7 +5,7 @@ mod thumbs;
 mod watcher;
 
 use std::path::PathBuf;
-use std::sync::mpsc::{self, Receiver, TryRecvError};
+use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -109,11 +109,13 @@ struct DesktopApp {
     undo_toast: Option<(String, UndoOp, Instant)>,
     /// Phase 4: Online server browser state.
     steam_id: Option<String>,
+    online_generation: u64,
     online_servers: Vec<ServerInfo>,
     online_loading: bool,
     online_fetched_once: bool,
     online_notice: Option<String>,
-    online_rx: Option<Receiver<OnlineJobResult>>,
+    online_tx: Sender<OnlineJobResult>,
+    online_rx: Receiver<OnlineJobResult>,
     server_details: Option<ServerLiveDetails>,
     server_details_loading: bool,
     details_rx: Option<Receiver<ServerLiveDetails>>,
@@ -137,6 +139,7 @@ impl DesktopApp {
             .map(scrutineer_install::list_disabled_mods)
             .unwrap_or_default();
 
+        let (online_tx, online_rx) = mpsc::channel();
         let mut app = Self {
             user_state,
             paths,
@@ -166,11 +169,13 @@ impl DesktopApp {
             mod_rx: None,
             undo_toast: None,
             steam_id: scrutineer_paths::detect_steam_id(),
+            online_generation: 0,
             online_servers: Vec::new(),
             online_loading: false,
             online_fetched_once: false,
             online_notice: None,
-            online_rx: None,
+            online_tx,
+            online_rx,
             server_details: None,
             server_details_loading: false,
             details_rx: None,
@@ -424,20 +429,19 @@ impl DesktopApp {
                 Err(TryRecvError::Empty) => {}
             }
         }
-        let Some(rx) = &self.online_rx else {
-            return;
-        };
         loop {
-            match rx.try_recv() {
+            match self.online_rx.try_recv() {
                 Ok(OnlineJobResult::Cached(servers)) => {
                     if self.online_servers.is_empty() {
                         self.online_servers = servers;
+                        self.online_generation += 1;
                     }
                 }
                 Ok(OnlineJobResult::Refreshed(res)) => {
                     self.online_servers = res.servers;
                     self.online_notice = res.notice;
                     self.online_loading = false;
+                    self.online_generation += 1;
                 }
                 Ok(OnlineJobResult::Pings(pings)) => {
                     let map: std::collections::HashMap<String, u32> = pings.into_iter().collect();
@@ -457,17 +461,13 @@ impl DesktopApp {
                     }
                     self.online_notice = None;
                     self.online_loading = false;
+                    self.online_generation += 1;
                 }
                 Ok(OnlineJobResult::Direct(Err(e))) => {
                     self.online_notice = Some(e);
                     self.online_loading = false;
                 }
-                Err(TryRecvError::Disconnected) => {
-                    self.online_loading = false;
-                    self.online_rx = None;
-                    break;
-                }
-                Err(TryRecvError::Empty) => break,
+                Err(TryRecvError::Disconnected | TryRecvError::Empty) => break,
             }
         }
     }
@@ -479,13 +479,12 @@ impl DesktopApp {
         if self.steam_id.is_none() {
             self.steam_id = scrutineer_paths::detect_steam_id();
         }
-        let (tx, rx) = mpsc::channel();
+        let tx = self.online_tx.clone();
         let ctx_clone = ctx.clone();
         let cache = online_cache_path();
         let steam_id = self.steam_id.clone();
         self.online_loading = true;
         self.online_fetched_once = true;
-        self.online_rx = Some(rx);
         thread::spawn(move || {
             // 1. Instantly show cached servers if available while live list downloads.
             if let Some(cp) = cache.as_deref()
@@ -509,9 +508,6 @@ impl DesktopApp {
     }
 
     fn start_direct_probe(&mut self, ctx: &egui::Context, addr: String) {
-        if self.online_loading {
-            return;
-        }
         let (ip, port) = match addr.rsplit_once(':') {
             Some((h, p)) => (
                 h.trim().to_string(),
@@ -519,15 +515,14 @@ impl DesktopApp {
             ),
             None => (addr.trim().to_string(), 8081),
         };
-        let (tx, rx) = mpsc::channel();
+        let tx = self.online_tx.clone();
         let ctx_clone = ctx.clone();
         self.online_loading = true;
-        self.online_rx = Some(rx);
         thread::spawn(move || {
             let res = scrutineer_online::probe_direct_server(&ip, port).map(|mut s| {
-                let mut v = vec![s];
-                scrutineer_online::probe_pings(&mut v, 1);
-                s = v.remove(0);
+                if s.ping_ms.is_none() {
+                    s.ping_ms = scrutineer_online::probe_ping(&s.ip, s.cport);
+                }
                 s
             });
             let _ = tx.send(OnlineJobResult::Direct(res));
@@ -913,6 +908,7 @@ impl eframe::App for DesktopApp {
             installing: self.installing,
             install_error: self.install_error.as_deref(),
             undo_toast: self.undo_toast.as_ref().map(|(m, _, _)| m.as_str()),
+            online_generation: self.online_generation,
             online_servers: &self.online_servers,
             online_loading: self.online_loading,
             online_notice: self.online_notice.as_deref(),

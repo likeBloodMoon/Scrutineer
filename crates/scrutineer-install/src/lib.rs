@@ -106,6 +106,9 @@ pub fn inspect_archive(archive_path: &Path, paths: &AcPaths) -> Result<ArchivePr
             && parts[parts.len() - 2].eq_ignore_ascii_case("ui")
         {
             let id = parts[parts.len() - 3].to_string();
+            if validate_id(&id).is_err() {
+                continue;
+            }
             let prefix = parts[..parts.len() - 2].join("/");
             let already_installed = active_dir(paths, ModKind::Car).join(&id).is_dir();
             detected
@@ -138,6 +141,9 @@ pub fn inspect_archive(archive_path: &Path, paths: &AcPaths) -> Result<ArchivePr
                 && idx >= 1
             {
                 let id = parts[idx - 1].to_string();
+                if validate_id(&id).is_err() {
+                    continue;
+                }
                 let prefix = parts[..idx].join("/");
                 let already_installed = active_dir(paths, ModKind::Track).join(&id).is_dir();
                 detected
@@ -161,6 +167,9 @@ pub fn inspect_archive(archive_path: &Path, paths: &AcPaths) -> Result<ArchivePr
             && parts.len() >= pos + 4
         {
             let id = parts[pos + 2].to_string();
+            if validate_id(&id).is_err() {
+                continue;
+            }
             let prefix = parts[..=pos + 2].join("/");
             let already_installed = active_dir(paths, ModKind::App).join(&id).is_dir();
             detected
@@ -176,12 +185,12 @@ pub fn inspect_archive(archive_path: &Path, paths: &AcPaths) -> Result<ArchivePr
         }
     }
 
-    // Sum unpacked bytes per detected mod.
+    // Sum unpacked bytes per detected mod (case-insensitive prefix match for hand-repacked zips).
     let mut items: Vec<DetectedMod> = detected.into_values().collect();
     for entry in &entries {
         for item in &mut items {
             let prefix_slash = format!("{}/", item.archive_prefix);
-            if entry.norm_path.starts_with(&prefix_slash) {
+            if strip_prefix_ascii_ci(&entry.norm_path, &prefix_slash).is_some() {
                 item.unpacked_bytes = item.unpacked_bytes.saturating_add(entry.size);
             }
         }
@@ -208,34 +217,40 @@ pub fn inspect_archive(archive_path: &Path, paths: &AcPaths) -> Result<ArchivePr
     })
 }
 
-/// Extract all selected items in `preview` into the AC install folder.
+/// Extract all selected items in `preview` into the AC install folder using sibling staging
+/// folders, so a mid-extraction failure never leaves an existing mod half-overwritten.
 /// Returns `(installed_count, newly_installed_for_undo)`.
 pub fn install_preview(
     preview: &ArchivePreview,
     paths: &AcPaths,
 ) -> Result<(usize, Vec<(ModKind, String)>), String> {
-    let targets: Vec<(String, PathBuf, ModKind, String, bool)> = preview
-        .items
-        .iter()
-        .filter(|i| i.selected)
-        .map(|i| {
-            let dst = active_dir(paths, i.kind).join(&i.id);
-            (
-                format!("{}/", i.archive_prefix),
-                dst,
-                i.kind,
-                i.id.clone(),
-                i.already_installed,
-            )
-        })
-        .collect();
+    let mut targets: Vec<ExtractTarget> = Vec::new();
+    let mut final_dests: Vec<(PathBuf, PathBuf)> = Vec::new();
+    for item in preview.items.iter().filter(|i| i.selected) {
+        validate_id(&item.id)?;
+        let parent = active_dir(paths, item.kind);
+        let final_dst = parent.join(&item.id);
+        let staging_dst = parent.join(format!("{}.scrutineer-staging", item.id));
+        targets.push((
+            format!("{}/", item.archive_prefix),
+            staging_dst.clone(),
+            item.kind,
+            item.id.clone(),
+            item.already_installed,
+        ));
+        final_dests.push((staging_dst, final_dst));
+    }
 
     if targets.is_empty() {
         return Err("No items selected to install.".into());
     }
 
-    for (_, dst, _, _, _) in &targets {
-        fs::create_dir_all(dst).map_err(|e| format!("Failed to create {}: {e}", dst.display()))?;
+    for (staging, _) in &final_dests {
+        if staging.exists() {
+            let _ = fs::remove_dir_all(staging);
+        }
+        fs::create_dir_all(staging)
+            .map_err(|e| format!("Failed to create {}: {e}", staging.display()))?;
     }
 
     let ext = preview
@@ -245,10 +260,40 @@ pub fn install_preview(
         .map(|s| s.to_ascii_lowercase())
         .unwrap_or_default();
 
-    match ext.as_str() {
-        "zip" => extract_zip(&preview.archive_path, &targets)?,
-        "7z" => extract_7z(&preview.archive_path, &targets)?,
-        other => return Err(format!("Unsupported archive format '.{other}'")),
+    let extract_res = match ext.as_str() {
+        "zip" => extract_zip(&preview.archive_path, &targets),
+        "7z" => extract_7z(&preview.archive_path, &targets),
+        other => Err(format!("Unsupported archive format '.{other}'")),
+    };
+
+    if let Err(err) = extract_res {
+        for (staging, _) in &final_dests {
+            let _ = fs::remove_dir_all(staging);
+        }
+        return Err(err);
+    }
+
+    // Swap staged folders into place atomically per mod.
+    for (staging, final_dst) in &final_dests {
+        let backup = final_dst.with_extension("scrutineer-old");
+        if backup.exists() {
+            let _ = fs::remove_dir_all(&backup);
+        }
+        let had_existing = final_dst.exists();
+        if had_existing {
+            fs::rename(final_dst, &backup)
+                .map_err(|e| format!("Failed replacing {}: {e}", final_dst.display()))?;
+        }
+        if let Err(e) = fs::rename(staging, final_dst) {
+            if had_existing {
+                let _ = fs::rename(&backup, final_dst);
+            }
+            let _ = fs::remove_dir_all(staging);
+            return Err(format!("Failed moving staged mod into place: {e}"));
+        }
+        if had_existing {
+            let _ = fs::remove_dir_all(&backup);
+        }
     }
 
     let newly_installed: Vec<(ModKind, String)> = targets
@@ -371,10 +416,52 @@ fn disabled_dir(paths: &AcPaths, kind: ModKind) -> PathBuf {
 }
 
 fn validate_id(id: &str) -> Result<(), String> {
-    if id.is_empty() || id.contains('/') || id.contains('\\') || id == "." || id == ".." {
+    if id.is_empty()
+        || id.contains('/')
+        || id.contains('\\')
+        || id.contains(':')
+        || id == "."
+        || id == ".."
+    {
         return Err(format!("Invalid mod id: '{id}'"));
     }
+    let upper = id.to_ascii_uppercase();
+    let stem = upper.split('.').next().unwrap_or("");
+    if matches!(
+        stem,
+        "CON"
+            | "PRN"
+            | "AUX"
+            | "NUL"
+            | "COM1"
+            | "COM2"
+            | "COM3"
+            | "COM4"
+            | "COM5"
+            | "COM6"
+            | "COM7"
+            | "COM8"
+            | "COM9"
+            | "LPT1"
+            | "LPT2"
+            | "LPT3"
+            | "LPT4"
+            | "LPT5"
+            | "LPT6"
+            | "LPT7"
+            | "LPT8"
+            | "LPT9"
+    ) {
+        return Err(format!("Reserved Windows device name: '{id}'"));
+    }
     Ok(())
+}
+
+/// ASCII case-insensitive `strip_prefix` that returns the remaining slice with original casing.
+fn strip_prefix_ascii_ci<'a>(s: &'a str, prefix: &str) -> Option<&'a str> {
+    let head = s.get(..prefix.len())?;
+    head.eq_ignore_ascii_case(prefix)
+        .then(|| &s[prefix.len()..])
 }
 
 /// Sanitize a relative path from an archive, rejecting `..`, root prefixes, and empty paths.
@@ -522,7 +609,7 @@ fn extract_7z(archive_path: &Path, targets: &[ExtractTarget]) -> Result<(), Stri
 
 fn match_target<'a>(norm: &'a str, targets: &'a [ExtractTarget]) -> Option<(&'a Path, &'a str)> {
     targets.iter().find_map(|(prefix, dst_root, _, _, _)| {
-        norm.strip_prefix(prefix.as_str())
+        strip_prefix_ascii_ci(norm, prefix.as_str())
             .filter(|rel| !rel.is_empty())
             .map(|rel| (dst_root.as_path(), rel))
     })
@@ -631,6 +718,61 @@ mod tests {
         assert_eq!(preview.file_tree, vec!["readme.txt"]);
         assert!(safe_rel_path("../escape.txt").is_none());
         assert!(safe_rel_path("C:/windows/system32").is_none());
+        assert!(validate_id("AUX").is_err());
+        assert!(validate_id("con.txt").is_err());
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn mixed_case_zip_extracts_all_files_and_7z_roundtrips() {
+        let root = temp_ac_root("mixed_7z");
+        let paths = AcPaths::from_install_dir(root.clone()).unwrap();
+
+        // Mixed-case prefix zip: `Content/Cars/foo/ui/ui_car.json` + `content/cars/foo/data.acd`
+        let zip_path = root.join("mixed.zip");
+        {
+            let f = File::create(&zip_path).unwrap();
+            let mut w = zip::ZipWriter::new(f);
+            w.start_file(
+                "Content/Cars/mixed_car/ui/ui_car.json",
+                SimpleFileOptions::default(),
+            )
+            .unwrap();
+            w.write_all(br#"{"name":"Mixed"}"#).unwrap();
+            w.start_file(
+                "content/cars/mixed_car/data.acd",
+                SimpleFileOptions::default(),
+            )
+            .unwrap();
+            w.write_all(b"PHYSICS").unwrap();
+            w.finish().unwrap();
+        }
+        let preview = inspect_archive(&zip_path, &paths).unwrap();
+        assert_eq!(preview.items.len(), 1);
+        assert!(preview.items[0].unpacked_bytes >= 20);
+        install_preview(&preview, &paths).unwrap();
+        assert!(root.join("content/cars/mixed_car/data.acd").is_file());
+
+        // Real .7z archive test
+        let src_dir = root.join("src_7z");
+        fs::create_dir_all(src_dir.join("content/cars/sevenz_gt3/ui")).unwrap();
+        fs::write(
+            src_dir.join("content/cars/sevenz_gt3/ui/ui_car.json"),
+            br#"{"name":"7z GT3"}"#,
+        )
+        .unwrap();
+        let sevenz_path = root.join("car_mod.7z");
+        sevenz_rust::compress_to_path(&src_dir, &sevenz_path).unwrap();
+
+        let p7 = inspect_archive(&sevenz_path, &paths).unwrap();
+        assert_eq!(p7.items.len(), 1);
+        assert_eq!(p7.items[0].id, "sevenz_gt3");
+        install_preview(&p7, &paths).unwrap();
+        assert!(
+            root.join("content/cars/sevenz_gt3/ui/ui_car.json")
+                .is_file()
+        );
 
         let _ = fs::remove_dir_all(&root);
     }

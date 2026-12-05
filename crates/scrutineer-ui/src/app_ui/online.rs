@@ -5,7 +5,7 @@ use egui::{
     Align, CornerRadius, FontId, Id, Layout, Margin, RichText, ScrollArea, Sense, Stroke,
     TextureHandle, Ui, Vec2,
 };
-use scrutineer_online::{ServerInfo, check_missing_content};
+use scrutineer_online::check_missing_content;
 
 use crate::components::{
     ButtonVariant, StatusKind, button, callout, empty_state, filter_chip, status_badge,
@@ -13,13 +13,28 @@ use crate::components::{
 use crate::fonts::semibold_family;
 use crate::theme::{Motion, Palette, Radius, Spacing, TypeScale};
 
-use super::{ScrutineerUi, UiAction, UiSnapshot, join_meta, paint_image_or_placeholder};
+use super::{
+    DriveStatus, ScrutineerUi, UiAction, UiSnapshot, join_meta, paint_image_or_placeholder,
+};
 
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
 pub enum OnlineTab {
     #[default]
     All,
     Favourites,
+}
+
+#[derive(PartialEq, Eq)]
+struct OnlineCacheKey {
+    online_generation: u64,
+    data_generation: u64,
+    state_generation: u64,
+    tab: OnlineTab,
+    query: String,
+    hide_empty: bool,
+    hide_full: bool,
+    hide_password: bool,
+    ready_only: bool,
 }
 
 #[derive(Default)]
@@ -37,6 +52,9 @@ pub struct OnlineUiState {
     pub password_input: String,
     pub show_all_cars: bool,
     pub show_all_players: bool,
+    /// Cached `(server_index, missing_count)` rebuilt only when inputs change (zero per-frame scan over 9,000 servers).
+    cache_key: Option<OnlineCacheKey>,
+    filtered_rows: Vec<(usize, usize)>,
 }
 
 impl ScrutineerUi {
@@ -164,28 +182,39 @@ impl ScrutineerUi {
             return;
         }
 
-        // O(1) lookup sets for missing-content check
-        let installed_cars: HashSet<&str> = snap.cars.iter().map(|c| c.id.as_str()).collect();
-        let installed_tracks: HashSet<&str> = snap.tracks.iter().map(|t| t.id.as_str()).collect();
-        let q = self.online_ui.query.trim().to_ascii_lowercase();
+        // Rebuild filtered server indices + missing counts ONLY when servers, library, or filters change.
+        let desired_key = OnlineCacheKey {
+            online_generation: snap.online_generation,
+            data_generation: snap.data_generation,
+            state_generation: snap.state_generation,
+            tab: self.online_ui.tab,
+            query: self.online_ui.query.clone(),
+            hide_empty: self.online_ui.hide_empty,
+            hide_full: self.online_ui.hide_full,
+            hide_password: self.online_ui.hide_password,
+            ready_only: self.online_ui.ready_only,
+        };
+        if self.online_ui.cache_key.as_ref() != Some(&desired_key) {
+            let installed_cars: HashSet<&str> = snap.cars.iter().map(|c| c.id.as_str()).collect();
+            let installed_tracks: HashSet<&str> =
+                snap.tracks.iter().map(|t| t.id.as_str()).collect();
+            let q = desired_key.query.trim().to_ascii_lowercase();
 
-        let filtered: Vec<&ServerInfo> = snap
-            .online_servers
-            .iter()
-            .filter(|s| {
-                if self.online_ui.tab == OnlineTab::Favourites
+            self.online_ui.filtered_rows.clear();
+            for (idx, s) in snap.online_servers.iter().enumerate() {
+                if desired_key.tab == OnlineTab::Favourites
                     && !snap.favorite_servers.contains(&s.key())
                 {
-                    return false;
+                    continue;
                 }
-                if self.online_ui.hide_empty && s.clients == 0 {
-                    return false;
+                if desired_key.hide_empty && s.clients == 0 {
+                    continue;
                 }
-                if self.online_ui.hide_full && s.max_clients > 0 && s.clients >= s.max_clients {
-                    return false;
+                if desired_key.hide_full && s.max_clients > 0 && s.clients >= s.max_clients {
+                    continue;
                 }
-                if self.online_ui.hide_password && s.password {
-                    return false;
+                if desired_key.hide_password && s.password {
+                    continue;
                 }
                 if !q.is_empty() {
                     let hit = s.name.to_ascii_lowercase().contains(&q)
@@ -193,20 +222,29 @@ impl ScrutineerUi {
                         || s.layout_id.to_ascii_lowercase().contains(&q)
                         || s.cars.iter().any(|c| c.to_ascii_lowercase().contains(&q));
                     if !hit {
-                        return false;
+                        continue;
                     }
                 }
-                if self.online_ui.ready_only {
-                    let check = check_missing_content(s, &installed_cars, &installed_tracks);
-                    if !check.ready {
-                        return false;
-                    }
+                let missing_cars = s
+                    .cars
+                    .iter()
+                    .filter(|c| !installed_cars.contains(c.as_str()))
+                    .count();
+                let missing_track = usize::from(
+                    !s.track_id.is_empty()
+                        && !installed_tracks.contains(s.track_id.as_str())
+                        && !installed_tracks.contains(s.track_raw.as_str()),
+                );
+                let missing_n = missing_cars + missing_track;
+                if desired_key.ready_only && missing_n > 0 {
+                    continue;
                 }
-                true
-            })
-            .collect();
+                self.online_ui.filtered_rows.push((idx, missing_n));
+            }
+            self.online_ui.cache_key = Some(desired_key);
+        }
 
-        if filtered.is_empty() {
+        if self.online_ui.filtered_rows.is_empty() {
             if empty_state(
                 ui,
                 p,
@@ -224,12 +262,15 @@ impl ScrutineerUi {
         }
 
         // Auto-select first filtered server if none selected or not visible
-        if self.online_ui.selected_key.is_none()
-            || !filtered
+        let sel_visible = self.online_ui.selected_key.as_deref().is_some_and(|sel| {
+            self.online_ui
+                .filtered_rows
                 .iter()
-                .any(|s| Some(s.key()) == self.online_ui.selected_key)
-        {
-            self.online_ui.selected_key = Some(filtered[0].key());
+                .any(|&(idx, _)| snap.online_servers[idx].key() == sel)
+        });
+        if !sel_visible {
+            let first_idx = self.online_ui.filtered_rows[0].0;
+            self.online_ui.selected_key = Some(snap.online_servers[first_idx].key());
             self.online_ui.selected_car_id = None;
             self.online_ui.show_all_cars = false;
             self.online_ui.show_all_players = false;
@@ -274,15 +315,15 @@ impl ScrutineerUi {
         ScrollArea::vertical().auto_shrink([false; 2]).show_rows(
             ui,
             row_h,
-            filtered.len(),
+            self.online_ui.filtered_rows.len(),
             |ui, range| {
                 self.last_visible_items = range.len();
-                for idx in range {
-                    let srv = filtered[idx];
+                for row_i in range {
+                    let (srv_idx, missing_n) = self.online_ui.filtered_rows[row_i];
+                    let srv = &snap.online_servers[srv_idx];
                     let key = srv.key();
                     let is_selected = self.online_ui.selected_key.as_deref() == Some(key.as_str());
                     let is_fav = snap.favorite_servers.contains(&key);
-                    let check = check_missing_content(srv, &installed_cars, &installed_tracks);
 
                     let card_h = row_h - Spacing::SM;
                     let avail_w = ui.available_width();
@@ -398,11 +439,9 @@ impl ScrutineerUi {
                         actions.push(UiAction::ToggleFavoriteServer(key.clone()));
                     }
 
-                    if check.ready {
+                    if missing_n == 0 {
                         status_badge(&mut right_ui, p, StatusKind::Success, "Ready");
                     } else {
-                        let missing_n =
-                            check.missing_cars.len() + usize::from(check.missing_track.is_some());
                         status_badge(
                             &mut right_ui,
                             p,
@@ -698,6 +737,7 @@ impl ScrutineerUi {
             );
         } else if let Some(car_id) = self.online_ui.selected_car_id.clone() {
             let selected_has_slot = has_free(&car_id);
+            let game_running = matches!(snap.drive_status, DriveStatus::Running);
             ui.horizontal_wrapped(|ui| {
                 if srv.password {
                     ui.add(
@@ -707,7 +747,9 @@ impl ScrutineerUi {
                             .hint_text("Server password"),
                     );
                 }
-                let join_label = if selected_has_slot {
+                let join_label = if game_running {
+                    "Game running…"
+                } else if selected_has_slot {
                     "Join server"
                 } else {
                     "No free slots for car"
@@ -717,7 +759,7 @@ impl ScrutineerUi {
                     p,
                     ButtonVariant::Primary,
                     join_label,
-                    selected_has_slot,
+                    selected_has_slot && !game_running,
                     false,
                 )
                 .clicked()

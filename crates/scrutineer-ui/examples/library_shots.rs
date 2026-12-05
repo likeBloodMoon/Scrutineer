@@ -318,6 +318,7 @@ impl eframe::App for ShotApp {
             installing: false,
             install_error: None,
             undo_toast: None,
+            online_generation: 0,
             online_servers: &[],
             online_loading: false,
             online_notice: None,
