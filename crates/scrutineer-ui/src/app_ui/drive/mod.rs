@@ -75,6 +75,8 @@ pub(super) struct DriveUiState {
     pub(super) start_requested: bool,
     show_all_weather: bool,
     pub(super) ai_grid: AiGridKind,
+    pub(super) show_session_options: bool,
+    pub(super) show_realism_custom: bool,
 }
 
 impl ScrutineerUi {
@@ -256,26 +258,7 @@ fn one_line(ui: &Ui, text: &str, font: FontId, color: Color32, max_w: f32) -> Ar
     ui.fonts(|f| f.layout_job(job))
 }
 
-fn card<R>(ui: &mut Ui, p: &Palette, title: &str, add: impl FnOnce(&mut Ui) -> R) -> R {
-    egui::Frame::NONE
-        .fill(p.bg_surface)
-        .stroke(Stroke::new(1.0, p.border_subtle))
-        .corner_radius(CornerRadius::same(Radius::LG))
-        .inner_margin(Margin::same(Spacing::LG as i8))
-        .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.label(
-                RichText::new(title)
-                    .font(FontId::new(TypeScale::TITLE, semibold_family()))
-                    .color(p.text_primary),
-            );
-            ui.add_space(Spacing::MD);
-            add(ui)
-        })
-        .inner
-}
-
-/// [`card`] lit from the top by `glow`: a tinted fill plus a gradient that fades out
+/// Surface card lit from the top by `glow`: a tinted fill plus a gradient that fades out
 /// down the card, following its rounded corners.
 fn card_with_glow<R>(
     ui: &mut Ui,

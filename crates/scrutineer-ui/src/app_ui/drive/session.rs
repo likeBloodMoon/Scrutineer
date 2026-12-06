@@ -1,284 +1,401 @@
 //! Session card: mode, race settings and track surface.
 
-use crate::components::{status_badge, toggle_switch};
+use crate::components::{ButtonVariant, button, status_badge, toggle_switch};
 
 use super::*;
 
 impl ScrutineerUi {
     pub(super) fn session_card(&mut self, ui: &mut Ui, p: &Palette, track: Option<&Track>) {
-        card(ui, p, txt("drive-session"), |ui| {
-            self.mode_segments(ui, p);
-            ui.add_space(Spacing::SM);
-            ui.horizontal_wrapped(|ui| {
-                ui.label(
-                    RichText::new("More modes:")
-                        .font(TypeScale::caption())
-                        .color(p.text_muted),
-                );
-                for (mode, label) in [
-                    (SessionMode::Drift, "Drift"),
-                    (SessionMode::TimeAttack, "Time Attack"),
-                ] {
-                    if filter_chip(ui, p, label, self.drive_form.mode == mode).clicked() {
-                        self.drive_form.mode = mode;
+        egui::Frame::NONE
+            .fill(p.bg_surface)
+            .stroke(Stroke::new(1.0, p.border_subtle))
+            .corner_radius(CornerRadius::same(Radius::LG))
+            .inner_margin(Margin::same(Spacing::LG as i8))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+
+                // Header: "Session" + compact "Options · Optimum 100% ▾" progressive disclosure toggle
+                ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new(txt("drive-session"))
+                            .font(FontId::new(TypeScale::SUBHEAD, semibold_family()))
+                            .color(p.text_primary),
+                    );
+                    if matches!(
+                        self.drive_form.mode,
+                        SessionMode::Drift | SessionMode::TimeAttack
+                    ) {
+                        let extra = match self.drive_form.mode {
+                            SessionMode::Drift => "Drift",
+                            SessionMode::TimeAttack => "Time Attack",
+                            _ => "",
+                        };
+                        status_badge(ui, p, StatusKind::Info, extra);
                     }
-                }
-            });
-            if self.drive_form.mode == SessionMode::Hotlap {
-                ui.add_space(Spacing::MD);
-                ui.horizontal_wrapped(|ui| {
-                    ui.spacing_mut().item_spacing.x = Spacing::MD;
-                    ui.horizontal(|ui| {
-                        toggle_switch(ui, p, &mut self.drive_form.ghost_car);
-                        ui.label(
-                            RichText::new("Ghost car")
-                                .font(TypeScale::body())
-                                .color(p.text_primary),
-                        );
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let toggle_lbl = if self.drive_ui.show_session_options {
+                            "Hide options".to_string()
+                        } else {
+                            let grip_lbl = format!(
+                                "{} {}%",
+                                txt(grip_key(self.drive_form.grip)),
+                                self.drive_form.grip.start_grip()
+                            );
+                            format!("Options · {grip_lbl}")
+                        };
+                        if button(ui, p, ButtonVariant::Subtle, &toggle_lbl, true, false).clicked()
+                        {
+                            self.drive_ui.show_session_options =
+                                !self.drive_ui.show_session_options;
+                        }
                     });
-                    if self.drive_form.ghost_car {
-                        ui.horizontal(|ui| {
-                            toggle_switch(ui, p, &mut self.drive_form.ghost_record);
-                            ui.label(
-                                RichText::new("Record ghost")
-                                    .font(TypeScale::body())
-                                    .color(p.text_secondary),
-                            );
-                        });
-                        ui.horizontal(|ui| {
-                            ui.label(
-                                RichText::new(format!(
-                                    "Advantage {:+.2} s",
-                                    self.drive_form.ghost_advantage_s
-                                ))
-                                .font(TypeScale::caption())
-                                .color(p.text_secondary),
-                            );
-                            ui.add(
-                                egui::Slider::new(
-                                    &mut self.drive_form.ghost_advantage_s,
-                                    -5.0..=5.0,
-                                )
-                                .step_by(0.05)
-                                .show_value(false),
-                            );
-                        });
-                    }
                 });
-            }
-            if self.drive_form.mode.has_opponents() {
-                let max = max_opponents(track, self.drive_form.layout_id.as_deref());
-                self.drive_form.opponents = self.drive_form.opponents.min(max);
-                ui.add_space(Spacing::LG);
-                ui.horizontal_wrapped(|ui| {
-                    ui.spacing_mut().item_spacing = Vec2::new(Spacing::XXL, Spacing::MD);
-                    if self.drive_form.mode == SessionMode::Race {
+                ui.add_space(Spacing::MD);
+
+                self.mode_segments(ui, p);
+
+                if self.drive_form.mode.has_opponents() {
+                    let max = max_opponents(track, self.drive_form.layout_id.as_deref());
+                    self.drive_form.opponents = self.drive_form.opponents.min(max);
+                    ui.add_space(Spacing::LG);
+                    ui.horizontal_wrapped(|ui| {
+                        ui.spacing_mut().item_spacing = Vec2::new(Spacing::XXL, Spacing::MD);
+                        if self.drive_form.mode == SessionMode::Race {
+                            stepper(
+                                ui,
+                                p,
+                                txt("drive-laps"),
+                                &mut self.drive_form.laps,
+                                1..=99,
+                                "",
+                                None,
+                            );
+                        }
+                        let max_note = txtf("drive-max", &[("n", &max.to_string())]);
                         stepper(
                             ui,
                             p,
-                            txt("drive-laps"),
-                            &mut self.drive_form.laps,
-                            1..=99,
+                            txt("drive-opponents"),
+                            &mut self.drive_form.opponents,
+                            0..=max,
                             "",
+                            Some(&max_note),
+                        );
+                        stepper(
+                            ui,
+                            p,
+                            txt("drive-ai-level"),
+                            &mut self.drive_form.ai_level,
+                            70..=100,
+                            "%",
                             None,
                         );
-                    }
-                    let max_note = txtf("drive-max", &[("n", &max.to_string())]);
-                    stepper(
-                        ui,
-                        p,
-                        txt("drive-opponents"),
-                        &mut self.drive_form.opponents,
-                        0..=max,
-                        "",
-                        Some(&max_note),
-                    );
-                    stepper(
-                        ui,
-                        p,
-                        txt("drive-ai-level"),
-                        &mut self.drive_form.ai_level,
-                        70..=100,
-                        "%",
-                        None,
-                    );
-                });
-                ui.add_space(Spacing::MD);
-                ui.horizontal_wrapped(|ui| {
-                    field_label(ui, p, "AI Grid");
+                    });
+                }
+
+                // Advanced session options (collapsed by default so casual players see zero clutter)
+                if self.drive_ui.show_session_options {
+                    ui.add_space(Spacing::MD);
+                    ui.separator();
                     ui.add_space(Spacing::SM);
-                    for (kind, label) in [
-                        (AiGridKind::SameCar, "Same car"),
-                        (AiGridKind::SameClass, "Same class"),
-                        (AiGridKind::Mixed, "Mixed field"),
-                    ] {
-                        if filter_chip(ui, p, label, self.drive_ui.ai_grid == kind).clicked() {
-                            self.drive_ui.ai_grid = kind;
+
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(
+                            RichText::new("More modes:")
+                                .font(TypeScale::caption())
+                                .color(p.text_muted),
+                        );
+                        for (mode, label) in [
+                            (SessionMode::Drift, "Drift"),
+                            (SessionMode::TimeAttack, "Time Attack"),
+                        ] {
+                            if filter_chip(ui, p, label, self.drive_form.mode == mode).clicked() {
+                                self.drive_form.mode = mode;
+                            }
                         }
+                    });
+
+                    if self.drive_form.mode.has_opponents() {
+                        ui.add_space(Spacing::SM);
+                        ui.horizontal_wrapped(|ui| {
+                            field_label(ui, p, "AI Grid");
+                            ui.add_space(Spacing::SM);
+                            for (kind, label) in [
+                                (AiGridKind::SameCar, "Same car"),
+                                (AiGridKind::SameClass, "Same class"),
+                                (AiGridKind::Mixed, "Mixed field"),
+                            ] {
+                                if filter_chip(ui, p, label, self.drive_ui.ai_grid == kind)
+                                    .clicked()
+                                {
+                                    self.drive_ui.ai_grid = kind;
+                                }
+                            }
+                        });
                     }
-                });
-            }
-            ui.add_space(Spacing::LG);
-            field_label(ui, p, txt("drive-grip"));
-            ui.horizontal_wrapped(|ui| {
-                for grip in TrackGrip::ALL {
-                    let label = format!("{}  {}%", txt(grip_key(grip)), grip.start_grip());
-                    let resp = filter_chip(ui, p, &label, self.drive_form.grip == grip);
-                    if resp.clicked() {
-                        self.drive_form.grip = grip;
+
+                    if self.drive_form.mode == SessionMode::Hotlap {
+                        ui.add_space(Spacing::SM);
+                        ui.horizontal_wrapped(|ui| {
+                            ui.spacing_mut().item_spacing.x = Spacing::MD;
+                            ui.horizontal(|ui| {
+                                toggle_switch(ui, p, &mut self.drive_form.ghost_car);
+                                ui.label(
+                                    RichText::new("Ghost car")
+                                        .font(TypeScale::body())
+                                        .color(p.text_primary),
+                                );
+                            });
+                            if self.drive_form.ghost_car {
+                                ui.horizontal(|ui| {
+                                    toggle_switch(ui, p, &mut self.drive_form.ghost_record);
+                                    ui.label(
+                                        RichText::new("Record ghost")
+                                            .font(TypeScale::body())
+                                            .color(p.text_secondary),
+                                    );
+                                });
+                                ui.horizontal(|ui| {
+                                    ui.label(
+                                        RichText::new(format!(
+                                            "Advantage {:+.2} s",
+                                            self.drive_form.ghost_advantage_s
+                                        ))
+                                        .font(TypeScale::caption())
+                                        .color(p.text_secondary),
+                                    );
+                                    ui.add(
+                                        egui::Slider::new(
+                                            &mut self.drive_form.ghost_advantage_s,
+                                            -5.0..=5.0,
+                                        )
+                                        .step_by(0.05)
+                                        .show_value(false),
+                                    );
+                                });
+                            }
+                        });
                     }
-                    resp.on_hover_text(txt(grip_desc_key(grip)));
+
+                    ui.add_space(Spacing::SM);
+                    field_label(ui, p, txt("drive-grip"));
+                    ui.horizontal_wrapped(|ui| {
+                        for grip in TrackGrip::ALL {
+                            let label = format!("{}  {}%", txt(grip_key(grip)), grip.start_grip());
+                            let resp = filter_chip(ui, p, &label, self.drive_form.grip == grip);
+                            if resp.clicked() {
+                                self.drive_form.grip = grip;
+                            }
+                            resp.on_hover_text(txt(grip_desc_key(grip)));
+                        }
+                    });
                 }
             });
-        });
     }
 
     pub(super) fn realism_card(&mut self, ui: &mut Ui, p: &Palette, actions: &mut Vec<UiAction>) {
         let mut changed = false;
-        card(ui, p, "Realism & Assists", |ui| {
-            let a = &mut self.ac_settings.assists;
-            let matched = a.matching_preset();
+        egui::Frame::NONE
+            .fill(p.bg_surface)
+            .stroke(Stroke::new(1.0, p.border_subtle))
+            .corner_radius(CornerRadius::same(Radius::LG))
+            .inner_margin(Margin::same(Spacing::LG as i8))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                let a = &mut self.ac_settings.assists;
+                let matched = a.matching_preset();
 
-            // CM-style preset selector: Gamer · Intermediate · Factory · Pro (or Custom badge)
-            ui.horizontal_wrapped(|ui| {
-                ui.label(
-                    RichText::new("Preset")
-                        .font(FontId::new(TypeScale::CAPTION, semibold_family()))
-                        .color(p.text_muted),
-                );
-                ui.add_space(4.0);
-                for preset in scrutineer_launch::AssistsPreset::ALL {
-                    if filter_chip(ui, p, preset.label(), matched == Some(preset)).clicked() {
-                        *a = preset.config();
-                        changed = true;
-                    }
-                }
-                if matched.is_none() {
-                    status_badge(ui, p, StatusKind::Info, "Custom");
-                }
-            });
-            ui.add_space(Spacing::MD);
-
-            ui.horizontal_wrapped(|ui| {
-                field_label(ui, p, "Traction Control");
-                for (v, lbl) in [(0u8, "Off"), (1, "Factory"), (2, "On")] {
-                    if filter_chip(ui, p, lbl, a.traction_control == v).clicked() {
-                        a.traction_control = v;
-                        changed = true;
-                    }
-                }
-                ui.add_space(Spacing::LG);
-                field_label(ui, p, "ABS");
-                for (v, lbl) in [(0u8, "Off"), (1, "Factory"), (2, "On")] {
-                    if filter_chip(ui, p, lbl, a.abs == v).clicked() {
-                        a.abs = v;
-                        changed = true;
-                    }
-                }
-            });
-            ui.add_space(Spacing::SM);
-            ui.horizontal_wrapped(|ui| {
-                if filter_chip(ui, p, "Tyre blankets", a.tyre_blankets).clicked() {
-                    a.tyre_blankets = !a.tyre_blankets;
-                    changed = true;
-                }
-                if filter_chip(ui, p, "Auto clutch", a.auto_clutch).clicked() {
-                    a.auto_clutch = !a.auto_clutch;
-                    changed = true;
-                }
-                if filter_chip(ui, p, "Penalties", a.penalties).clicked() {
-                    a.penalties = !a.penalties;
-                    changed = true;
-                }
-                ui.add_space(Spacing::MD);
-                ui.horizontal(|ui| {
-                    toggle_switch(ui, p, &mut self.drive_form.extended_physics);
+                // Simple 1-row default: Title + 4 Presets + concise summary + "Customize ▾"
+                ui.horizontal_wrapped(|ui| {
                     ui.label(
-                        RichText::new("Use extended physics")
-                            .font(TypeScale::body())
+                        RichText::new("Realism & Assists")
+                            .font(FontId::new(TypeScale::SUBHEAD, semibold_family()))
                             .color(p.text_primary),
-                    )
-                    .on_hover_text("Enable Custom Shaders Patch extended car & rain physics");
-                });
-            });
-            ui.add_space(Spacing::MD);
-            ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().item_spacing.x = Spacing::LG;
-                ui.horizontal(|ui| {
-                    ui.label(
-                        RichText::new(format!("Damage {}%", a.damage_pct))
-                            .font(TypeScale::caption())
-                            .color(p.text_secondary),
                     );
-                    if ui
-                        .add(egui::Slider::new(&mut a.damage_pct, 0..=100).show_value(false))
-                        .changed()
-                    {
-                        changed = true;
+                    ui.add_space(Spacing::SM);
+                    for preset in scrutineer_launch::AssistsPreset::ALL {
+                        if filter_chip(ui, p, preset.label(), matched == Some(preset)).clicked() {
+                            *a = preset.config();
+                            changed = true;
+                        }
+                    }
+                    if matched.is_none() {
+                        status_badge(ui, p, StatusKind::Info, "Custom");
+                    }
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let lbl = if self.drive_ui.show_realism_custom {
+                            "Done"
+                        } else {
+                            "Customize…"
+                        };
+                        if button(ui, p, ButtonVariant::Subtle, lbl, true, false).clicked() {
+                            self.drive_ui.show_realism_custom = !self.drive_ui.show_realism_custom;
+                        }
+                    });
+                });
+
+                if !self.drive_ui.show_realism_custom {
+                    ui.add_space(4.0);
+                    let tc = match a.traction_control {
+                        0 => "TC Off",
+                        1 => "TC Factory",
+                        _ => "TC On",
+                    };
+                    let abs = match a.abs {
+                        0 => "ABS Off",
+                        1 => "ABS Factory",
+                        _ => "ABS On",
+                    };
+                    let mut summary = vec![
+                        tc.to_string(),
+                        abs.to_string(),
+                        format!("{}% damage", a.damage_pct),
+                    ];
+                    if self.drive_form.extended_physics {
+                        summary.push("Extended physics".into());
+                    }
+                    if self.drive_form.ballast_kg > 0 {
+                        summary.push(format!("+{} kg", self.drive_form.ballast_kg));
+                    }
+                    if self.drive_form.restrictor_pct > 0 {
+                        summary.push(format!("{}% restrictor", self.drive_form.restrictor_pct));
+                    }
+                    ui.label(
+                        RichText::new(summary.join("  ·  "))
+                            .font(TypeScale::caption())
+                            .color(p.text_muted),
+                    );
+                    return;
+                }
+
+                // Expanded power-user dials
+                ui.add_space(Spacing::MD);
+                ui.separator();
+                ui.add_space(Spacing::SM);
+
+                ui.horizontal_wrapped(|ui| {
+                    field_label(ui, p, "Traction Control");
+                    for (v, lbl) in [(0u8, "Off"), (1, "Factory"), (2, "On")] {
+                        if filter_chip(ui, p, lbl, a.traction_control == v).clicked() {
+                            a.traction_control = v;
+                            changed = true;
+                        }
+                    }
+                    ui.add_space(Spacing::LG);
+                    field_label(ui, p, "ABS");
+                    for (v, lbl) in [(0u8, "Off"), (1, "Factory"), (2, "On")] {
+                        if filter_chip(ui, p, lbl, a.abs == v).clicked() {
+                            a.abs = v;
+                            changed = true;
+                        }
                     }
                 });
-                ui.horizontal(|ui| {
-                    ui.label(
-                        RichText::new(format!("Fuel {:.1}×", a.fuel_rate))
-                            .font(TypeScale::caption())
-                            .color(p.text_secondary),
-                    );
-                    if ui
-                        .add(
-                            egui::Slider::new(&mut a.fuel_rate, 0.0..=2.0)
-                                .step_by(0.1)
-                                .show_value(false),
+                ui.add_space(Spacing::SM);
+                ui.horizontal_wrapped(|ui| {
+                    if filter_chip(ui, p, "Tyre blankets", a.tyre_blankets).clicked() {
+                        a.tyre_blankets = !a.tyre_blankets;
+                        changed = true;
+                    }
+                    if filter_chip(ui, p, "Auto clutch", a.auto_clutch).clicked() {
+                        a.auto_clutch = !a.auto_clutch;
+                        changed = true;
+                    }
+                    if filter_chip(ui, p, "Penalties", a.penalties).clicked() {
+                        a.penalties = !a.penalties;
+                        changed = true;
+                    }
+                    ui.add_space(Spacing::MD);
+                    ui.horizontal(|ui| {
+                        toggle_switch(ui, p, &mut self.drive_form.extended_physics);
+                        ui.label(
+                            RichText::new("Use extended physics")
+                                .font(TypeScale::body())
+                                .color(p.text_primary),
                         )
-                        .changed()
-                    {
-                        changed = true;
-                    }
+                        .on_hover_text("Enable Custom Shaders Patch extended car & rain physics");
+                    });
                 });
-                ui.horizontal(|ui| {
-                    ui.label(
-                        RichText::new(format!("Tyre wear {:.1}×", a.tyre_wear_rate))
-                            .font(TypeScale::caption())
-                            .color(p.text_secondary),
-                    );
-                    if ui
-                        .add(
-                            egui::Slider::new(&mut a.tyre_wear_rate, 0.0..=2.0)
-                                .step_by(0.1)
+                ui.add_space(Spacing::MD);
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing.x = Spacing::LG;
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            RichText::new(format!("Damage {}%", a.damage_pct))
+                                .font(TypeScale::caption())
+                                .color(p.text_secondary),
+                        );
+                        if ui
+                            .add(egui::Slider::new(&mut a.damage_pct, 0..=100).show_value(false))
+                            .changed()
+                        {
+                            changed = true;
+                        }
+                    });
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            RichText::new(format!("Fuel {:.1}×", a.fuel_rate))
+                                .font(TypeScale::caption())
+                                .color(p.text_secondary),
+                        );
+                        if ui
+                            .add(
+                                egui::Slider::new(&mut a.fuel_rate, 0.0..=2.0)
+                                    .step_by(0.1)
+                                    .show_value(false),
+                            )
+                            .changed()
+                        {
+                            changed = true;
+                        }
+                    });
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            RichText::new(format!("Tyre wear {:.1}×", a.tyre_wear_rate))
+                                .font(TypeScale::caption())
+                                .color(p.text_secondary),
+                        );
+                        if ui
+                            .add(
+                                egui::Slider::new(&mut a.tyre_wear_rate, 0.0..=2.0)
+                                    .step_by(0.1)
+                                    .show_value(false),
+                            )
+                            .changed()
+                        {
+                            changed = true;
+                        }
+                    });
+                });
+                ui.add_space(Spacing::SM);
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing.x = Spacing::LG;
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            RichText::new(format!("Ballast {} kg", self.drive_form.ballast_kg))
+                                .font(TypeScale::caption())
+                                .color(p.text_secondary),
+                        );
+                        ui.add(
+                            egui::Slider::new(&mut self.drive_form.ballast_kg, 0..=200)
                                 .show_value(false),
-                        )
-                        .changed()
-                    {
-                        changed = true;
-                    }
-                });
-            });
-            ui.add_space(Spacing::SM);
-            ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().item_spacing.x = Spacing::LG;
-                ui.horizontal(|ui| {
-                    ui.label(
-                        RichText::new(format!("Ballast {} kg", self.drive_form.ballast_kg))
+                        );
+                    });
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            RichText::new(format!(
+                                "Restrictor {}%",
+                                self.drive_form.restrictor_pct
+                            ))
                             .font(TypeScale::caption())
                             .color(p.text_secondary),
-                    );
-                    ui.add(
-                        egui::Slider::new(&mut self.drive_form.ballast_kg, 0..=200)
-                            .show_value(false),
-                    );
-                });
-                ui.horizontal(|ui| {
-                    ui.label(
-                        RichText::new(format!("Restrictor {}%", self.drive_form.restrictor_pct))
-                            .font(TypeScale::caption())
-                            .color(p.text_secondary),
-                    );
-                    ui.add(
-                        egui::Slider::new(&mut self.drive_form.restrictor_pct, 0..=100)
-                            .show_value(false),
-                    );
+                        );
+                        ui.add(
+                            egui::Slider::new(&mut self.drive_form.restrictor_pct, 0..=100)
+                                .show_value(false),
+                        );
+                    });
                 });
             });
-        });
         if changed {
             actions.push(UiAction::SaveAssists(self.ac_settings.assists.clone()));
         }
