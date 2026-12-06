@@ -1,14 +1,42 @@
+use std::borrow::Borrow;
 use std::collections::{HashMap, HashSet};
 use std::fs;
+use std::hash::Hash;
 use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
 use std::path::Path;
+use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 
-const LOBBY_HOSTS: [&str; 2] = ["http://93.57.10.21", "https://lobby.assettocorsa.net"];
+const LOBBY_HOSTS: [&str; 1] = ["http://93.57.10.21"];
 const KUNOS_USER_AGENT: &str = "Assetto Corsa Launcher";
+
+/// Single shared synchronous HTTP agent (reuses TCP keep-alive connections with zero Tokio/async overhead).
+fn http_agent() -> &'static ureq::Agent {
+    static AGENT: OnceLock<ureq::Agent> = OnceLock::new();
+    AGENT.get_or_init(|| {
+        let cfg = ureq::Agent::config_builder()
+            .timeout_global(Some(Duration::from_secs(10)))
+            .user_agent(KUNOS_USER_AGENT)
+            .http_status_as_error(false)
+            .build();
+        ureq::Agent::new_with_config(cfg)
+    })
+}
+
+fn short_http_agent() -> &'static ureq::Agent {
+    static SHORT: OnceLock<ureq::Agent> = OnceLock::new();
+    SHORT.get_or_init(|| {
+        let cfg = ureq::Agent::config_builder()
+            .timeout_global(Some(Duration::from_secs(4)))
+            .user_agent(KUNOS_USER_AGENT)
+            .http_status_as_error(false)
+            .build();
+        ureq::Agent::new_with_config(cfg)
+    })
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ServerInfo {
@@ -30,6 +58,9 @@ pub struct ServerInfo {
     /// Minimum Custom Shaders Patch build encoded in `csp/<ver>/../<track>`, if present.
     #[serde(default)]
     pub min_csp: Option<u32>,
+    /// Pre-lowercased haystack (`name + track + layout + cars`) for zero-allocation search.
+    #[serde(skip)]
+    pub search_haystack: String,
 }
 
 /// One car slot from a server's live `http://<ip>:<cport>/JSON|` response.
@@ -81,6 +112,24 @@ impl ServerInfo {
     pub fn key(&self) -> String {
         format!("{}:{}", self.ip, self.cport)
     }
+
+    pub fn populate_search_haystack(&mut self) {
+        let mut s = String::with_capacity(
+            self.name.len() + self.track_id.len() + self.layout_id.len() + self.cars.len() * 16 + 8,
+        );
+        s.push_str(&self.name.to_ascii_lowercase());
+        s.push(' ');
+        s.push_str(&self.track_id.to_ascii_lowercase());
+        if !self.layout_id.is_empty() {
+            s.push(' ');
+            s.push_str(&self.layout_id.to_ascii_lowercase());
+        }
+        for c in &self.cars {
+            s.push(' ');
+            s.push_str(&c.to_ascii_lowercase());
+        }
+        self.search_haystack = s;
+    }
 }
 
 #[derive(Debug, Clone, Default)]
@@ -100,25 +149,28 @@ pub struct OnlineFetchResult {
 /// Load previously cached servers from disk for instant display while refreshing.
 pub fn load_cached_servers(cache_path: &Path) -> Option<Vec<ServerInfo>> {
     let raw = fs::read_to_string(cache_path).ok()?;
-    let servers: Vec<ServerInfo> = serde_json::from_str(&raw).ok()?;
-    (!servers.is_empty()).then_some(servers)
+    let mut servers: Vec<ServerInfo> = serde_json::from_str(&raw).ok()?;
+    if servers.is_empty() {
+        return None;
+    }
+    servers
+        .par_iter_mut()
+        .for_each(ServerInfo::populate_search_haystack);
+    Some(servers)
 }
 
 /// Fetch servers from Kunos lobby, caching results locally and falling back gracefully if offline.
 ///
 /// Kunos's lobby requires `User-Agent: Assetto Corsa Launcher` and `?guid=<steam64_id>`.
 pub fn fetch_servers(cache_path: Option<&Path>, steam_id: Option<&str>) -> OnlineFetchResult {
-    let client = reqwest::blocking::Client::builder()
-        .timeout(Duration::from_secs(10))
-        .user_agent(KUNOS_USER_AGENT)
-        .build();
+    let agent = http_agent();
 
-    if let (Ok(client), Some(guid)) = (client, steam_id.filter(|s| !s.trim().is_empty())) {
+    if let Some(guid) = steam_id.filter(|s| !s.trim().is_empty()) {
         for host in LOBBY_HOSTS {
             let url = format!("{host}/lobby.ashx/list?guid={}", guid.trim());
-            if let Ok(resp) = client.get(&url).send()
+            if let Ok(mut resp) = agent.get(&url).call()
                 && resp.status().is_success()
-                && let Ok(body) = resp.text()
+                && let Ok(body) = resp.body_mut().read_to_string()
                 && let Ok(mut servers) = parse_lobby_json(&body)
                 && !servers.is_empty()
             {
@@ -147,9 +199,7 @@ pub fn fetch_servers(cache_path: Option<&Path>, steam_id: Option<&str>) -> Onlin
 
     // Fallback to cached server list if available.
     if let Some(cp) = cache_path
-        && let Ok(raw) = fs::read_to_string(cp)
-        && let Ok(servers) = serde_json::from_str::<Vec<ServerInfo>>(&raw)
-        && !servers.is_empty()
+        && let Some(servers) = load_cached_servers(cp)
     {
         return OnlineFetchResult {
             servers,
@@ -177,20 +227,16 @@ pub fn probe_direct_server(ip: &str, http_port: u16) -> Result<ServerInfo, Strin
     if ip.is_empty() {
         return Err("Enter a server IP or hostname.".into());
     }
-    let client = reqwest::blocking::Client::builder()
-        .timeout(Duration::from_secs(5))
-        .build()
-        .map_err(|e| format!("HTTP client error: {e}"))?;
-
     let url = format!("http://{ip}:{http_port}/INFO");
     let t0 = Instant::now();
-    let resp = client
+    let mut resp = short_http_agent()
         .get(&url)
-        .send()
+        .call()
         .map_err(|e| format!("Couldn't reach {ip}:{http_port} ({e})"))?;
     let ping_ms = t0.elapsed().as_millis().min(9999) as u32;
     let body = resp
-        .text()
+        .body_mut()
+        .read_to_string()
         .map_err(|e| format!("Couldn't read server response: {e}"))?;
 
     let raw: RawLobbyServer =
@@ -204,18 +250,10 @@ pub fn probe_direct_server(ip: &str, http_port: u16) -> Result<ServerInfo, Strin
 /// plus optional CSP extended metadata & download links from `http://<ip>:<cport>/api/details`.
 pub fn fetch_server_details(ip: &str, cport: u16, steam_id: Option<&str>) -> ServerLiveDetails {
     let server_key = format!("{ip}:{cport}");
-    let client = match reqwest::blocking::Client::builder()
-        .timeout(Duration::from_secs(4))
-        .build()
-    {
-        Ok(c) => c,
-        Err(e) => {
-            return ServerLiveDetails::empty_err(server_key, None, format!("HTTP error: {e}"));
-        }
-    };
+    let agent = short_http_agent();
     let url = format!("http://{ip}:{cport}/JSON|");
     let t0 = Instant::now();
-    let resp = match client.get(&url).send() {
+    let mut resp = match agent.get(&url).call() {
         Ok(r) if r.status().is_success() => r,
         Ok(r) => {
             return ServerLiveDetails::empty_err(
@@ -233,7 +271,7 @@ pub fn fetch_server_details(ip: &str, cport: u16, steam_id: Option<&str>) -> Ser
         }
     };
     let ping_ms = Some(t0.elapsed().as_millis().min(9999) as u32);
-    let body = match resp.text() {
+    let body = match resp.body_mut().read_to_string() {
         Ok(b) => b,
         Err(e) => {
             return ServerLiveDetails::empty_err(server_key, ping_ms, format!("Read error: {e}"));
@@ -260,15 +298,12 @@ pub fn fetch_server_details(ip: &str, cport: u16, steam_id: Option<&str>) -> Ser
         }
     };
 
-    // Best-effort CSP / AssettoServer `/api/details` query (short 2.5 s timeout).
+    // Best-effort CSP / AssettoServer `/api/details` query.
     let guid = steam_id.unwrap_or("-1");
     let details_url = format!("http://{ip}:{cport}/api/details?guid={guid}");
-    if let Ok(dresp) = client
-        .get(&details_url)
-        .timeout(Duration::from_millis(2500))
-        .send()
+    if let Ok(mut dresp) = agent.get(&details_url).call()
         && dresp.status().is_success()
-        && let Ok(dtext) = dresp.text()
+        && let Ok(dtext) = dresp.body_mut().read_to_string()
     {
         apply_csp_details(&dtext, &mut details);
     }
@@ -399,6 +434,25 @@ pub fn probe_ping(ip: &str, cport: u16) -> Option<u32> {
         .map(|_| t0.elapsed().as_millis().min(9999) as u32)
 }
 
+/// Probe TCP connect RTT in parallel across the top `limit` servers, streaming batches of 16
+/// via `on_batch` so the UI shows pings within ~40 ms instead of waiting for all probes.
+pub fn probe_pings_streaming(
+    servers: &[ServerInfo],
+    limit: usize,
+    mut on_batch: impl FnMut(Vec<(String, u32)>),
+) {
+    let end = servers.len().min(limit);
+    for chunk in servers[..end].chunks(16) {
+        let batch: Vec<(String, u32)> = chunk
+            .par_iter()
+            .filter_map(|srv| probe_ping(&srv.ip, srv.cport).map(|ms| (srv.key(), ms)))
+            .collect();
+        if !batch.is_empty() {
+            on_batch(batch);
+        }
+    }
+}
+
 /// Probe TCP connect RTT in parallel across the top `limit` servers, returning `(server_key, ping_ms)`.
 pub fn probe_pings_list(servers: &[ServerInfo], limit: usize) -> Vec<(String, u32)> {
     let end = servers.len().min(limit);
@@ -409,10 +463,10 @@ pub fn probe_pings_list(servers: &[ServerInfo], limit: usize) -> Vec<(String, u3
 }
 
 /// Check which cars and track a server requires that are missing from the local library.
-pub fn check_missing_content(
+pub fn check_missing_content<S: Borrow<str> + Eq + Hash>(
     server: &ServerInfo,
-    installed_cars: &HashSet<&str>,
-    installed_tracks: &HashSet<&str>,
+    installed_cars: &HashSet<S>,
+    installed_tracks: &HashSet<S>,
 ) -> ContentCheck {
     let missing_cars: Vec<String> = server
         .cars
@@ -522,7 +576,7 @@ impl RawLobbyServer {
         };
         let (track_id, layout_id, min_csp) = parse_track_spec(&self.track);
         let country = self.country.first().cloned().unwrap_or_default();
-        ServerInfo {
+        let mut info = ServerInfo {
             ip,
             port: self.port,
             cport,
@@ -539,7 +593,10 @@ impl RawLobbyServer {
             ping_ms: None,
             time_left_secs: self.timeleft,
             min_csp,
-        }
+            search_haystack: String::new(),
+        };
+        info.populate_search_haystack();
+        info
     }
 }
 

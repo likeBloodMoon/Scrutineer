@@ -65,10 +65,14 @@ pub struct OnlineUiState {
     pub password_input: String,
     pub show_all_cars: bool,
     pub show_all_players: bool,
-    /// Cached installed car/track ID sets rebuilt only when `data_generation` changes (zero per-frame HashSet allocs).
+    /// Cached installed car/track ID sets & index maps rebuilt only when `data_generation` changes (zero per-frame allocs).
     installed_gen: Option<u64>,
     installed_cars: HashSet<String>,
     installed_tracks: HashSet<String>,
+    car_idx_by_id: HashMap<String, usize>,
+    track_idx_by_id: HashMap<String, usize>,
+    /// Cached index of `selected_key` into `snap.online_servers` (avoids scanning 9,000 servers every frame).
+    selected_idx_cache: Option<(u64, String, usize)>,
     /// Cached `(server_index, missing_count)` rebuilt only when inputs change (zero per-frame scan over 9,000 servers).
     cache_key: Option<OnlineCacheKey>,
     filtered_rows: Vec<(usize, usize)>,
@@ -78,13 +82,41 @@ impl OnlineUiState {
     fn sync_installed(&mut self, snap: &UiSnapshot<'_>) {
         if self.installed_gen != Some(snap.data_generation) {
             self.installed_cars.clear();
-            self.installed_cars
-                .extend(snap.cars.iter().map(|c| c.id.clone()));
+            self.car_idx_by_id.clear();
+            for (i, c) in snap.cars.iter().enumerate() {
+                self.installed_cars.insert(c.id.clone());
+                self.car_idx_by_id.insert(c.id.clone(), i);
+            }
             self.installed_tracks.clear();
-            self.installed_tracks
-                .extend(snap.tracks.iter().map(|t| t.id.clone()));
+            self.track_idx_by_id.clear();
+            for (i, t) in snap.tracks.iter().enumerate() {
+                self.installed_tracks.insert(t.id.clone());
+                self.track_idx_by_id.insert(t.id.clone(), i);
+            }
             self.installed_gen = Some(snap.data_generation);
         }
+    }
+
+    fn resolve_selected_index(&mut self, snap: &UiSnapshot<'_>) -> Option<usize> {
+        let Some(sel) = self.selected_key.as_deref() else {
+            return (!snap.online_servers.is_empty()).then_some(0);
+        };
+        if let Some((cached_gen, cached_key, idx)) = &self.selected_idx_cache
+            && *cached_gen == snap.online_generation
+            && cached_key == sel
+            && *idx < snap.online_servers.len()
+        {
+            return Some(*idx);
+        }
+        let found = snap
+            .online_servers
+            .iter()
+            .position(|s| s.key() == sel)
+            .or_else(|| (!snap.online_servers.is_empty()).then_some(0));
+        if let Some(idx) = found {
+            self.selected_idx_cache = Some((snap.online_generation, sel.to_string(), idx));
+        }
+        found
     }
 }
 
@@ -273,14 +305,8 @@ impl ScrutineerUi {
                 if desired_key.hide_password && s.password {
                     continue;
                 }
-                if !q.is_empty() {
-                    let hit = s.name.to_ascii_lowercase().contains(&q)
-                        || s.track_id.to_ascii_lowercase().contains(&q)
-                        || s.layout_id.to_ascii_lowercase().contains(&q)
-                        || s.cars.iter().any(|c| c.to_ascii_lowercase().contains(&q));
-                    if !hit {
-                        continue;
-                    }
+                if !q.is_empty() && !s.search_haystack.contains(&q) {
+                    continue;
                 }
                 let missing_cars = s
                     .cars
@@ -590,13 +616,8 @@ impl ScrutineerUi {
     ) where
         F: FnMut(&Path) -> Option<TextureHandle>,
     {
-        let Some(srv) = self
-            .online_ui
-            .selected_key
-            .as_deref()
-            .and_then(|k| snap.online_servers.iter().find(|s| s.key() == k))
-            .or_else(|| snap.online_servers.first())
-        else {
+        self.online_ui.sync_installed(snap);
+        let Some(sel_idx) = self.online_ui.resolve_selected_index(snap) else {
             let _ = empty_state(
                 ui,
                 p,
@@ -606,6 +627,7 @@ impl ScrutineerUi {
             );
             return;
         };
+        let srv = &snap.online_servers[sel_idx];
 
         let key = srv.key();
         // Trigger on-demand live `/JSON|` fetch whenever a new server is selected.
@@ -618,10 +640,16 @@ impl ScrutineerUi {
         }
 
         let live = snap.server_details.filter(|d| d.server_key == key);
-        let installed_cars: HashSet<&str> = snap.cars.iter().map(|c| c.id.as_str()).collect();
-        let installed_tracks: HashSet<&str> = snap.tracks.iter().map(|t| t.id.as_str()).collect();
-        let check = check_missing_content(srv, &installed_cars, &installed_tracks);
-        let track_obj = snap.tracks.iter().find(|t| t.id == srv.track_id);
+        let check = check_missing_content(
+            srv,
+            &self.online_ui.installed_cars,
+            &self.online_ui.installed_tracks,
+        );
+        let track_obj = self
+            .online_ui
+            .track_idx_by_id
+            .get(&srv.track_id)
+            .map(|&i| &snap.tracks[i]);
 
         // 1. Track Hero 16:9 Preview with broadcast scrim, track outline overlay, and track/weather caption
         let track_preview = track_obj.and_then(|t| {
@@ -938,7 +966,7 @@ impl ScrutineerUi {
         let available_cars: Vec<&String> = srv
             .cars
             .iter()
-            .filter(|c| installed_cars.contains(c.as_str()))
+            .filter(|c| self.online_ui.installed_cars.contains(c.as_str()))
             .collect();
         let has_free = |cid: &str| {
             slot_counts
@@ -1004,11 +1032,11 @@ impl ScrutineerUi {
         } else if let Some(car_id) = self.online_ui.selected_car_id.clone() {
             let selected_has_slot = has_free(&car_id);
             let game_running = matches!(snap.drive_status, DriveStatus::Running);
-            let skins = snap
-                .cars
-                .iter()
-                .find(|c| c.id == car_id)
-                .map(|c| c.skins.as_slice())
+            let skins = self
+                .online_ui
+                .car_idx_by_id
+                .get(&car_id)
+                .map(|&i| snap.cars[i].skins.as_slice())
                 .unwrap_or(&[]);
             if self
                 .online_ui
@@ -1083,7 +1111,9 @@ impl ScrutineerUi {
             let avail_count = srv
                 .cars
                 .iter()
-                .filter(|cid| installed_cars.contains(cid.as_str()) && has_free(cid.as_str()))
+                .filter(|cid| {
+                    self.online_ui.installed_cars.contains(cid.as_str()) && has_free(cid.as_str())
+                })
                 .count();
             let header = if live.is_some() {
                 format!("Cars ({} · {avail_count} available)", srv.cars.len())
@@ -1100,7 +1130,7 @@ impl ScrutineerUi {
             // Show installed cars with free slots first (most free slots first), then full, then missing.
             let mut sorted_cars: Vec<&String> = srv.cars.iter().collect();
             sorted_cars.sort_by_key(|cid| {
-                let installed = installed_cars.contains(cid.as_str());
+                let installed = self.online_ui.installed_cars.contains(cid.as_str());
                 let free_count = slot_counts
                     .get(cid.as_str())
                     .map(|(free, _)| *free)
@@ -1120,7 +1150,11 @@ impl ScrutineerUi {
             };
 
             for cid in &sorted_cars[..visible_cars] {
-                let car_obj = snap.cars.iter().find(|c| c.id == **cid);
+                let car_obj = self
+                    .online_ui
+                    .car_idx_by_id
+                    .get(cid.as_str())
+                    .map(|&i| &snap.cars[i]);
                 let is_installed = car_obj.is_some();
                 let is_free = has_free(cid.as_str());
                 let is_picked = self.online_ui.selected_car_id.as_deref() == Some(cid.as_str());

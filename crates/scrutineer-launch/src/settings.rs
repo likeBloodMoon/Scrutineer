@@ -35,34 +35,34 @@ pub struct AssistsConfig {
 
 impl Default for AssistsConfig {
     fn default() -> Self {
-        AssistsPreset::Factory.config()
+        AssistsPreset::Stock.config()
     }
 }
 
-/// Built-in Content Manager–style realism & assists presets.
+/// Built-in Scrutineer realism & assists presets.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum AssistsPreset {
-    Gamer,
-    Intermediate,
-    Factory,
-    Pro,
+    Casual,
+    Clubsport,
+    Stock,
+    Simulation,
 }
 
 impl AssistsPreset {
-    pub const ALL: [Self; 4] = [Self::Gamer, Self::Intermediate, Self::Factory, Self::Pro];
+    pub const ALL: [Self; 4] = [Self::Casual, Self::Clubsport, Self::Stock, Self::Simulation];
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::Gamer => "Gamer",
-            Self::Intermediate => "Intermediate",
-            Self::Factory => "Factory",
-            Self::Pro => "Pro",
+            Self::Casual => "Casual",
+            Self::Clubsport => "Clubsport",
+            Self::Stock => "Stock",
+            Self::Simulation => "Simulation",
         }
     }
 
     pub fn config(self) -> AssistsConfig {
         match self {
-            Self::Gamer => AssistsConfig {
+            Self::Casual => AssistsConfig {
                 traction_control: 2,
                 abs: 2,
                 auto_clutch: true,
@@ -73,7 +73,7 @@ impl AssistsPreset {
                 tyre_wear_rate: 0.0,
                 penalties: false,
             },
-            Self::Intermediate => AssistsConfig {
+            Self::Clubsport => AssistsConfig {
                 traction_control: 1,
                 abs: 1,
                 auto_clutch: true,
@@ -84,7 +84,7 @@ impl AssistsPreset {
                 tyre_wear_rate: 1.0,
                 penalties: true,
             },
-            Self::Factory => AssistsConfig {
+            Self::Stock => AssistsConfig {
                 traction_control: 1,
                 abs: 1,
                 auto_clutch: false,
@@ -95,7 +95,7 @@ impl AssistsPreset {
                 tyre_wear_rate: 1.0,
                 penalties: true,
             },
-            Self::Pro => AssistsConfig {
+            Self::Simulation => AssistsConfig {
                 traction_control: 0,
                 abs: 0,
                 auto_clutch: false,
@@ -572,7 +572,7 @@ mod tests {
             let cfg = preset.config();
             assert_eq!(cfg.matching_preset(), Some(preset));
         }
-        let mut custom = AssistsPreset::Pro.config();
+        let mut custom = AssistsPreset::Simulation.config();
         custom.damage_pct = 37;
         assert_eq!(custom.matching_preset(), None);
     }

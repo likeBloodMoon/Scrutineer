@@ -8,6 +8,7 @@ license.workspace = true
 eframe.workspace = true
 image.workspace = true
 notify.workspace = true
+rayon.workspace = true
 rusqlite.workspace = true
 scrutineer-content = { path = "../../crates/scrutineer-content" }
 scrutineer-evo = { path = "../../crates/scrutineer-evo" }

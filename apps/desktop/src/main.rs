@@ -12,6 +12,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use eframe::egui;
+use rayon::prelude::*;
 use scrutineer_content::{Car, ScanReport, Track, scan_library, scan_library_cached};
 use scrutineer_evo::EvoMod;
 use scrutineer_install::{ArchivePreview, DisabledMod, ModKind, ReplayEntry, SetupEntry, UndoOp};
@@ -52,6 +53,15 @@ enum ModJobResult {
         res: Result<String, String>,
         disabled: Vec<DisabledMod>,
     },
+}
+
+struct GameInfoReport {
+    weathers: Vec<scrutineer_launch::WeatherPreset>,
+    features: scrutineer_launch::GameFeatures,
+    driver: Option<(String, String)>,
+    ac_settings: AcGameSettings,
+    replays: Vec<ReplayEntry>,
+    setups: Vec<SetupEntry>,
 }
 
 enum OnlineJobResult {
@@ -137,8 +147,10 @@ struct DesktopApp {
     evo_error: Option<String>,
     /// Core AC & CSP settings (`cfg/*.ini`) + mod disk sizes + replays/setups.
     ac_settings: AcGameSettings,
+    game_info_rx: Option<Receiver<GameInfoReport>>,
     mod_sizes: HashMap<String, u64>,
     mod_sizes_rx: Option<Receiver<HashMap<String, u64>>>,
+    mod_sizes_gen: Option<u64>,
     replays: Vec<ReplayEntry>,
     setups: Vec<SetupEntry>,
 }
@@ -221,12 +233,14 @@ impl DesktopApp {
             evo_mods,
             evo_error: None,
             ac_settings: AcGameSettings::default(),
+            game_info_rx: None,
             mod_sizes: HashMap::new(),
             mod_sizes_rx: None,
+            mod_sizes_gen: None,
             replays: Vec::new(),
             setups: Vec::new(),
         };
-        app.refresh_game_info();
+        app.refresh_game_info(&ctx);
         let prefs = app.saved_preferences();
         app.ui.apply_preferences(&ctx, prefs);
 
@@ -236,35 +250,70 @@ impl DesktopApp {
         app
     }
 
-    /// Re-read per-install game info used by Quick Drive.
-    fn refresh_game_info(&mut self) {
-        self.weathers = self
-            .paths
-            .as_ref()
-            .map(|p| scrutineer_launch::list_weather_presets(&p.install_dir))
-            .unwrap_or_default();
-        self.features = self
-            .paths
-            .as_ref()
-            .map(|p| scrutineer_launch::detect_features(&p.install_dir))
-            .unwrap_or_default();
-        if let Some(identity) = self
-            .docs_dir
-            .as_deref()
-            .and_then(scrutineer_launch::read_driver_identity)
-        {
-            self.driver = identity;
-        }
-        if let Some(p) = &self.paths {
-            self.ac_settings =
-                scrutineer_launch::load_game_settings(&p.install_dir, self.docs_dir.as_deref());
-        }
-        if let Some(docs) = self.docs_dir.as_deref() {
-            self.replays = scrutineer_install::list_replays(docs);
-            self.setups = scrutineer_install::list_setups(docs);
-        } else {
-            self.replays.clear();
-            self.setups.clear();
+    /// Re-read per-install game info (weather presets, CSP schemas, replays, setups) off the UI thread
+    /// so cold window startup paints its first frame immediately.
+    fn refresh_game_info(&mut self, ctx: &egui::Context) {
+        let install_dir = self.paths.as_ref().map(|p| p.install_dir.clone());
+        let docs_dir = self.docs_dir.clone();
+        let (tx, rx) = mpsc::channel();
+        let ctx_clone = ctx.clone();
+        self.game_info_rx = Some(rx);
+        thread::spawn(move || {
+            let weathers = install_dir
+                .as_deref()
+                .map(scrutineer_launch::list_weather_presets)
+                .unwrap_or_default();
+            let features = install_dir
+                .as_deref()
+                .map(scrutineer_launch::detect_features)
+                .unwrap_or_default();
+            let driver = docs_dir
+                .as_deref()
+                .and_then(scrutineer_launch::read_driver_identity);
+            let ac_settings = install_dir
+                .as_deref()
+                .map(|d| scrutineer_launch::load_game_settings(d, docs_dir.as_deref()))
+                .unwrap_or_default();
+            let (replays, setups) = match docs_dir.as_deref() {
+                Some(docs) => (
+                    scrutineer_install::list_replays(docs),
+                    scrutineer_install::list_setups(docs),
+                ),
+                None => (Vec::new(), Vec::new()),
+            };
+            let _ = tx.send(GameInfoReport {
+                weathers,
+                features,
+                driver,
+                ac_settings,
+                replays,
+                setups,
+            });
+            ctx_clone.request_repaint();
+        });
+    }
+
+    fn poll_game_info(&mut self) {
+        let Some(rx) = &self.game_info_rx else {
+            return;
+        };
+        match rx.try_recv() {
+            Ok(info) => {
+                self.weathers = info.weathers;
+                self.features = info.features;
+                if let Some(driver) = info.driver {
+                    self.driver = driver;
+                }
+                self.ac_settings = info.ac_settings;
+                self.replays = info.replays;
+                self.setups = info.setups;
+                self.state_generation += 1;
+                self.game_info_rx = None;
+            }
+            Err(TryRecvError::Disconnected) => {
+                self.game_info_rx = None;
+            }
+            Err(TryRecvError::Empty) => {}
         }
     }
 
@@ -569,11 +618,12 @@ impl DesktopApp {
             let servers_for_ping = res.servers.clone();
             let _ = tx.send(OnlineJobResult::Refreshed(res));
             ctx_clone.request_repaint();
-            // 3. Stream parallel TCP ping probes in the background.
+            // 3. Stream parallel TCP ping probes in batches of 16 so pings pop in within ~40 ms.
             if !servers_for_ping.is_empty() {
-                let pings = scrutineer_online::probe_pings_list(&servers_for_ping, 80);
-                let _ = tx.send(OnlineJobResult::Pings(pings));
-                ctx_clone.request_repaint();
+                scrutineer_online::probe_pings_streaming(&servers_for_ping, 80, |batch| {
+                    let _ = tx.send(OnlineJobResult::Pings(batch));
+                    ctx_clone.request_repaint();
+                });
             }
         });
     }
@@ -669,7 +719,7 @@ impl DesktopApp {
         }
     }
 
-    fn poll_scan(&mut self, ctx: &egui::Context) {
+    fn poll_scan(&mut self) {
         let Some(rx) = &self.scan_rx else {
             return;
         };
@@ -682,7 +732,8 @@ impl DesktopApp {
                 self.tracks = report.tracks;
                 self.warnings = report.warnings;
                 self.data_generation += 1;
-                self.start_mod_size_calc(ctx);
+                // Mod sizes are computed lazily when the user opens the Mods tab.
+                self.mod_sizes_gen = None;
             }
             Err(TryRecvError::Disconnected) => {
                 // The scan thread died (panicked) without sending a report.
@@ -707,11 +758,12 @@ impl DesktopApp {
         let (tx, rx) = mpsc::channel();
         let ctx_clone = ctx.clone();
         self.mod_sizes_rx = Some(rx);
+        self.mod_sizes_gen = Some(self.data_generation);
         thread::spawn(move || {
-            let mut sizes = HashMap::with_capacity(dirs.len());
-            for (k, dir) in dirs {
-                sizes.insert(k, scrutineer_install::dir_size_bytes(&dir));
-            }
+            let sizes: HashMap<String, u64> = dirs
+                .into_par_iter()
+                .map(|(k, dir)| (k, scrutineer_install::dir_size_bytes(&dir)))
+                .collect();
             let _ = tx.send(sizes);
             ctx_clone.request_repaint();
         });
@@ -749,7 +801,7 @@ impl DesktopApp {
                         self.disabled_mods = scrutineer_install::list_disabled_mods(&valid);
                         self.paths = Some(valid);
                         self.path_error = None;
-                        self.refresh_game_info();
+                        self.refresh_game_info(ctx);
                         self.user_state.custom_ac_path = Some(trimmed.to_string());
                         self.user_state.save();
                         if self.user_state.first_run_complete {
@@ -1078,12 +1130,23 @@ impl DesktopApp {
 
 impl eframe::App for DesktopApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        self.poll_scan(ctx);
+        self.poll_scan();
+        self.poll_game_info();
         self.poll_mod_sizes();
         self.poll_drive();
         self.poll_mod_job(ctx);
         self.poll_online();
         self.thumbs.poll(ctx);
+
+        // Compute per-mod disk sizes lazily in parallel only when the user opens Mods.
+        if self.ui.section == scrutineer_ui::Section::Mods
+            && !self.scanning
+            && self.mod_sizes_rx.is_none()
+            && self.mod_sizes_gen != Some(self.data_generation)
+            && (!self.cars.is_empty() || !self.tracks.is_empty())
+        {
+            self.start_mod_size_calc(ctx);
+        }
 
         // Auto-fetch the Kunos lobby the first time the user opens the Online section.
         if self.ui.section == scrutineer_ui::Section::Online

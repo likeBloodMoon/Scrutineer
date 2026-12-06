@@ -590,7 +590,11 @@ impl ScrutineerUi {
             let auto_brands = build_auto_brand_map(snap.cars);
             self.car_brands = build_car_brands(snap.cars, &auto_brands, snap.brand_aliases);
             self.filters_dirty = true;
-            if !self.ac_settings_seeded || data_changed {
+            if !self.ac_settings_seeded
+                || data_changed
+                || (state_changed
+                    && self.ac_settings.csp_modules.len() != snap.ac_settings.csp_modules.len())
+            {
                 self.ac_settings = snap.ac_settings.clone();
                 self.ac_settings_seeded = true;
             }
