@@ -258,6 +258,7 @@ impl ScrutineerUi {
             txt(match f.mode {
                 SessionMode::Practice => "drive-mode-practice",
                 SessionMode::Hotlap => "drive-mode-hotlap",
+                SessionMode::TrackDay => "drive-mode-trackday",
                 SessionMode::Race => "drive-mode-race",
             })
             .to_string(),
@@ -300,6 +301,32 @@ impl ScrutineerUi {
             .filter(|s| s.id != req.skin_id)
             .map(|s| s.id.clone())
             .collect();
+        req.opponent_cars = match self.drive_ui.ai_grid {
+            AiGridKind::SameCar => Vec::new(),
+            AiGridKind::SameClass => snap
+                .cars
+                .iter()
+                .filter(|c| !car.class.is_empty() && c.class.eq_ignore_ascii_case(&car.class))
+                .map(|c| {
+                    (
+                        c.id.clone(),
+                        c.skins.first().map(|s| s.id.clone()).unwrap_or_default(),
+                    )
+                })
+                .collect(),
+            AiGridKind::Mixed => snap
+                .cars
+                .iter()
+                .step_by((snap.cars.len() / 24).max(1))
+                .map(|c| {
+                    (
+                        c.id.clone(),
+                        c.skins.first().map(|s| s.id.clone()).unwrap_or_default(),
+                    )
+                })
+                .collect(),
+        };
+        req.penalties = self.ac_settings.assists.penalties;
         req.road_c = Some(road_estimate(&req, snap.weathers));
         req.driver_name = snap.driver_name.to_string();
         req.nationality = snap.nationality.to_string();

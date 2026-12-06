@@ -21,6 +21,14 @@ pub enum ModsTab {
     Installed,
     Disabled,
     Queue,
+    ReplaysSetups,
+}
+
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub enum ModSort {
+    #[default]
+    Name,
+    Largest,
 }
 
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
@@ -34,7 +42,9 @@ pub enum ModTypeFilter {
 #[derive(PartialEq, Eq)]
 struct ModsCacheKey {
     data_generation: u64,
+    sizes_len: usize,
     type_filter: ModTypeFilter,
+    sort: ModSort,
     show_official: bool,
     filter: String,
 }
@@ -43,9 +53,11 @@ struct ModsCacheKey {
 pub struct ModsUiState {
     pub tab: ModsTab,
     pub type_filter: ModTypeFilter,
+    pub sort: ModSort,
     pub show_official: bool,
     pub show_unknown_tree: bool,
     pub confirm_delete: Option<(ModKind, String)>,
+    pub confirm_delete_replay: Option<std::path::PathBuf>,
     pub filter: String,
     /// Currently inspected mod in the right-hand detail panel.
     pub selected: Option<(ModKind, String)>,
@@ -134,8 +146,24 @@ impl ScrutineerUi {
         let disabled_count = snap.disabled_mods.len();
         let queue_count = usize::from(snap.pending_archive.is_some());
 
+        let replays_setups_count = snap.replays.len() + snap.setups.len();
+        let total_mod_bytes: u64 = snap
+            .cars
+            .iter()
+            .filter(|c| !is_official_car(&c.id))
+            .filter_map(|c| snap.mod_sizes.get(&c.id))
+            .copied()
+            .sum::<u64>()
+            + snap
+                .tracks
+                .iter()
+                .filter(|t| !is_official_track(&t.id))
+                .filter_map(|t| snap.mod_sizes.get(&t.id))
+                .copied()
+                .sum::<u64>();
+
         // Header & Sub-view tabs (Level 2)
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             for (tab, label) in [
                 (
                     ModsTab::Installed,
@@ -143,10 +171,24 @@ impl ScrutineerUi {
                 ),
                 (ModsTab::Disabled, format!("Disabled ({disabled_count})")),
                 (ModsTab::Queue, format!("Install Queue ({queue_count})")),
+                (
+                    ModsTab::ReplaysSetups,
+                    format!("Replays & Setups ({replays_setups_count})"),
+                ),
             ] {
                 if filter_chip(ui, p, &label, self.mods_ui.tab == tab).clicked() {
                     self.mods_ui.tab = tab;
                 }
+            }
+            if total_mod_bytes > 0 {
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    mod_kind_pill(
+                        ui,
+                        p,
+                        &format!("{} on disk", format_bytes(total_mod_bytes)),
+                        false,
+                    );
+                });
             }
         });
 
@@ -160,6 +202,7 @@ impl ScrutineerUi {
         match self.mods_ui.tab {
             ModsTab::Queue => self.show_mods_queue(ui, p, snap, actions),
             ModsTab::Disabled => self.show_mods_disabled(ui, p, snap, actions),
+            ModsTab::ReplaysSetups => self.show_replays_setups(ui, p, snap, actions),
             ModsTab::Installed => {
                 self.show_mods_installed(ui, p, motion, snap, get_thumb, actions);
             }
@@ -522,6 +565,12 @@ impl ScrutineerUi {
             }
 
             ui.separator();
+            for (s, lbl) in [(ModSort::Name, "A–Z"), (ModSort::Largest, "Largest")] {
+                if filter_chip(ui, p, lbl, self.mods_ui.sort == s).clicked() {
+                    self.mods_ui.sort = s;
+                }
+            }
+            ui.separator();
             if filter_chip(ui, p, "Include Kunos base", self.mods_ui.show_official).clicked() {
                 self.mods_ui.show_official = !self.mods_ui.show_official;
             }
@@ -530,7 +579,9 @@ impl ScrutineerUi {
 
         let desired_key = ModsCacheKey {
             data_generation: snap.data_generation,
+            sizes_len: snap.mod_sizes.len(),
             type_filter: self.mods_ui.type_filter,
+            sort: self.mods_ui.sort,
             show_official: self.mods_ui.show_official,
             filter: self.mods_ui.filter.clone(),
         };
@@ -575,6 +626,23 @@ impl ScrutineerUi {
                     }
                     self.mods_ui.cached_rows.push((ModKind::Track, index));
                 }
+            }
+            if desired_key.sort == ModSort::Largest {
+                self.mods_ui.cached_rows.sort_unstable_by(|a, b| {
+                    let id_a = match a.0 {
+                        ModKind::Car => snap.cars[a.1].id.as_str(),
+                        ModKind::Track => snap.tracks[a.1].id.as_str(),
+                        _ => "",
+                    };
+                    let id_b = match b.0 {
+                        ModKind::Car => snap.cars[b.1].id.as_str(),
+                        ModKind::Track => snap.tracks[b.1].id.as_str(),
+                        _ => "",
+                    };
+                    let sa = snap.mod_sizes.get(id_a).copied().unwrap_or(0);
+                    let sb = snap.mod_sizes.get(id_b).copied().unwrap_or(0);
+                    sb.cmp(&sa)
+                });
             }
             self.mods_ui.cache_key = Some(desired_key);
         }
@@ -737,6 +805,14 @@ impl ScrutineerUi {
                             .truncate(),
                         );
                         mod_kind_pill(ui, p, row.kind.label(), false);
+                        if let Some(&sz) = snap.mod_sizes.get(row.id)
+                            && sz > 0
+                        {
+                            mod_kind_pill(ui, p, &format_bytes(sz), true);
+                        }
+                        if row.preview.is_none() {
+                            status_badge(ui, p, StatusKind::Warning, "No preview");
+                        }
                         if row.official {
                             mod_kind_pill(ui, p, "Kunos", true);
                         }
@@ -817,6 +893,183 @@ impl ScrutineerUi {
                 }
             },
         );
+    }
+
+    fn show_replays_setups(
+        &mut self,
+        ui: &mut Ui,
+        p: &Palette,
+        snap: &UiSnapshot<'_>,
+        actions: &mut Vec<UiAction>,
+    ) {
+        ScrollArea::vertical()
+            .auto_shrink([false; 2])
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new(format!("Saved Replays ({})", snap.replays.len()))
+                            .font(FontId::new(TypeScale::SUBHEAD, semibold_family()))
+                            .color(p.text_primary),
+                    );
+                    if let Some(docs) = snap.detected_docs_dir {
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if button(
+                                ui,
+                                p,
+                                ButtonVariant::Subtle,
+                                "Open replay folder",
+                                true,
+                                false,
+                            )
+                            .clicked()
+                            {
+                                actions.push(UiAction::OpenFolder(docs.join("replay")));
+                            }
+                        });
+                    }
+                });
+                ui.add_space(Spacing::XS);
+                if snap.replays.is_empty() {
+                    ui.label(
+                        RichText::new("No saved replays found in Documents/Assetto Corsa/replay.")
+                            .font(TypeScale::caption())
+                            .color(p.text_muted),
+                    );
+                } else {
+                    for r in snap.replays {
+                        egui::Frame::NONE
+                            .fill(p.bg_surface)
+                            .stroke(Stroke::new(1.0, p.border_subtle))
+                            .corner_radius(CornerRadius::same(Radius::MD))
+                            .inner_margin(Margin::symmetric(Spacing::MD as i8, Spacing::SM as i8))
+                            .show(ui, |ui| {
+                                ui.horizontal(|ui| {
+                                    ui.label(
+                                        RichText::new(&r.name)
+                                            .font(FontId::new(TypeScale::BODY, semibold_family()))
+                                            .color(p.text_primary),
+                                    );
+                                    mod_kind_pill(ui, p, &format_bytes(r.size_bytes), true);
+                                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                        let confirming =
+                                            self.mods_ui.confirm_delete_replay.as_deref()
+                                                == Some(r.path.as_path());
+                                        if confirming {
+                                            if button(
+                                                ui,
+                                                p,
+                                                ButtonVariant::Destructive,
+                                                "Confirm delete",
+                                                true,
+                                                false,
+                                            )
+                                            .clicked()
+                                            {
+                                                actions
+                                                    .push(UiAction::DeleteReplay(r.path.clone()));
+                                                self.mods_ui.confirm_delete_replay = None;
+                                            }
+                                            if button(
+                                                ui,
+                                                p,
+                                                ButtonVariant::Subtle,
+                                                "Cancel",
+                                                true,
+                                                false,
+                                            )
+                                            .clicked()
+                                            {
+                                                self.mods_ui.confirm_delete_replay = None;
+                                            }
+                                        } else if button(
+                                            ui,
+                                            p,
+                                            ButtonVariant::Destructive,
+                                            "Delete…",
+                                            true,
+                                            false,
+                                        )
+                                        .clicked()
+                                        {
+                                            self.mods_ui.confirm_delete_replay =
+                                                Some(r.path.clone());
+                                        }
+                                    });
+                                });
+                            });
+                        ui.add_space(Spacing::XS);
+                    }
+                }
+
+                ui.add_space(Spacing::LG);
+                ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new(format!("Saved Car Setups ({})", snap.setups.len()))
+                            .font(FontId::new(TypeScale::SUBHEAD, semibold_family()))
+                            .color(p.text_primary),
+                    );
+                    if let Some(docs) = snap.detected_docs_dir {
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if button(
+                                ui,
+                                p,
+                                ButtonVariant::Subtle,
+                                "Open setups folder",
+                                true,
+                                false,
+                            )
+                            .clicked()
+                            {
+                                actions.push(UiAction::OpenFolder(docs.join("setups")));
+                            }
+                        });
+                    }
+                });
+                ui.add_space(Spacing::XS);
+                if snap.setups.is_empty() {
+                    ui.label(
+                        RichText::new("No saved setups found in Documents/Assetto Corsa/setups.")
+                            .font(TypeScale::caption())
+                            .color(p.text_muted),
+                    );
+                } else {
+                    for s in snap.setups.iter().take(60) {
+                        egui::Frame::NONE
+                            .fill(p.bg_surface)
+                            .stroke(Stroke::new(1.0, p.border_subtle))
+                            .corner_radius(CornerRadius::same(Radius::MD))
+                            .inner_margin(Margin::symmetric(Spacing::MD as i8, Spacing::SM as i8))
+                            .show(ui, |ui| {
+                                ui.horizontal(|ui| {
+                                    ui.label(
+                                        RichText::new(&s.name)
+                                            .font(FontId::new(TypeScale::BODY, semibold_family()))
+                                            .color(p.text_primary),
+                                    );
+                                    mod_kind_pill(ui, p, &s.car_id, true);
+                                    mod_kind_pill(ui, p, &s.track_id, true);
+                                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                        if let Some(parent) = s.path.parent()
+                                            && button(
+                                                ui,
+                                                p,
+                                                ButtonVariant::Subtle,
+                                                "Open folder",
+                                                true,
+                                                false,
+                                            )
+                                            .clicked()
+                                        {
+                                            actions
+                                                .push(UiAction::OpenFolder(parent.to_path_buf()));
+                                        }
+                                    });
+                                });
+                            });
+                        ui.add_space(Spacing::XS);
+                    }
+                }
+            });
     }
 }
 

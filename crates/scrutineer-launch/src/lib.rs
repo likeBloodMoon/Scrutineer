@@ -14,9 +14,14 @@ use std::time::SystemTime;
 use serde::{Deserialize, Serialize};
 
 pub mod conditions;
+pub mod settings;
 pub use conditions::{
     GameFeatures, WEATHER_KINDS, WeatherGroup, WeatherKind, WeatherPreset, detect_features,
     list_weather_presets, preset_for_type, road_temperature, weather_kind,
+};
+pub use settings::{
+    AcFfbSettings, AcGameSettings, AcVideoAudio, AssistsConfig, CspModule, load_game_settings,
+    save_assists, save_csp_module, save_ffb, save_video_audio,
 };
 
 /// Assetto Corsa's Steam app ID, passed to `acs.exe` so the Steam API initialises
@@ -30,20 +35,27 @@ pub enum SessionMode {
     Practice,
     /// Flying laps on an empty track.
     Hotlap,
+    /// Open pit-lane session with AI traffic on track.
+    TrackDay,
     /// Race against AI opponents from a standing start.
     Race,
 }
 
 impl SessionMode {
-    pub const ALL: [Self; 3] = [Self::Practice, Self::Hotlap, Self::Race];
+    pub const ALL: [Self; 4] = [Self::Practice, Self::Hotlap, Self::TrackDay, Self::Race];
 
     fn session(self) -> (&'static str, u8, &'static str) {
         // (display name, AC session TYPE, SPAWN_SET)
         match self {
             Self::Practice => ("Practice", 1, "PIT"),
             Self::Hotlap => ("Hotlap", 4, "HOTLAP_START"),
+            Self::TrackDay => ("Track Day", 1, "PIT"),
             Self::Race => ("Quick Race", 3, "START"),
         }
+    }
+
+    pub fn has_opponents(self) -> bool {
+        matches!(self, Self::TrackDay | Self::Race)
     }
 }
 
@@ -128,6 +140,12 @@ pub struct DriveRequest {
     /// Opponent skins, chosen by the caller from the car's installed skins.
     #[serde(default)]
     pub opponent_skins: Vec<String>,
+    /// Optional mixed-class AI opponent car IDs (`(car_id, skin_id)`). When empty, AI drive the player's car.
+    #[serde(default)]
+    pub opponent_cars: Vec<(String, String)>,
+    /// Enable cut-track penalties in `[RACE] PENALTIES`.
+    #[serde(default = "default_penalties")]
+    pub penalties: bool,
     /// Session date as Unix seconds at midnight; [`launch`] fills in today. Written as
     /// `__CM_DATE`: without it, CSP's Weather FX starts at the wall-clock time and
     /// ignores the chosen time of day.
@@ -156,9 +174,15 @@ impl Default for DriveRequest {
             driver_name: "Player".into(),
             nationality: String::new(),
             opponent_skins: Vec::new(),
+            opponent_cars: Vec::new(),
+            penalties: true,
             session_day: None,
         }
     }
+}
+
+fn default_penalties() -> bool {
+    true
 }
 
 /// AC daylight range enforced by the official launcher: 08:00–18:00.
@@ -180,7 +204,11 @@ pub fn unclamped_sun_angle(time_of_day_min: u32) -> f32 {
 pub fn race_ini(req: &DriveRequest) -> String {
     let (session_name, session_type, spawn) = req.mode.session();
     let is_race = req.mode == SessionMode::Race;
-    let opponents = if is_race { req.opponents } else { 0 };
+    let opponents = if req.mode.has_opponents() {
+        req.opponents
+    } else {
+        0
+    };
     let laps = if is_race { req.laps.max(1) } else { 0 };
     let ai_level = req.ai_level.clamp(70, 100);
     let layout = req.layout_id.as_deref().unwrap_or("");
@@ -212,7 +240,7 @@ pub fn race_ini(req: &DriveRequest) -> String {
             ("CARS", (1 + opponents).to_string()),
             ("DRIFT_MODE", "0".into()),
             ("FIXED_SETUP", "0".into()),
-            ("PENALTIES", "1".into()),
+            ("PENALTIES", if req.penalties { "1" } else { "0" }.into()),
             ("JUMP_START_PENALTY", "0".into()),
             ("RACE_LAPS", laps.to_string()),
         ],
@@ -235,17 +263,23 @@ pub fn race_ini(req: &DriveRequest) -> String {
         ],
     );
     for i in 1..=opponents {
-        let skin = if req.opponent_skins.is_empty() {
-            req.skin_id.clone()
+        let (model, skin) = if !req.opponent_cars.is_empty() {
+            let (m, sk) = &req.opponent_cars[(i as usize - 1) % req.opponent_cars.len()];
+            (m.clone(), sk.clone())
         } else {
-            req.opponent_skins[(i as usize - 1) % req.opponent_skins.len()].clone()
+            let sk = if req.opponent_skins.is_empty() {
+                req.skin_id.clone()
+            } else {
+                req.opponent_skins[(i as usize - 1) % req.opponent_skins.len()].clone()
+            };
+            (req.car_id.clone(), sk)
         };
         section(
             &format!("CAR_{i}"),
             &[
                 ("SETUP", String::new()),
                 ("SKIN", skin),
-                ("MODEL", req.car_id.clone()),
+                ("MODEL", model),
                 ("MODEL_CONFIG", String::new()),
                 ("BALLAST", "0".into()),
                 ("RESTRICTOR", "0".into()),
@@ -387,6 +421,12 @@ pub struct OnlineJoinRequest {
     pub guid: String,
     pub driver_name: String,
     pub nationality: String,
+    /// Set `__CM_EXTENDED=1` for CSP / AssettoServer extended physics servers.
+    #[serde(default)]
+    pub extended_physics: bool,
+    /// Optional `__FEATURES` string from `/api/details`.
+    #[serde(default)]
+    pub csp_features: Option<String>,
 }
 
 /// Render `race.ini` for joining an online Assetto Corsa server.
@@ -416,28 +456,32 @@ pub fn online_race_ini(req: &OnlineJoinRequest) -> String {
             ("CARS", "1".into()),
             ("DRIFT_MODE", "0".into()),
             ("FIXED_SETUP", "0".into()),
-            ("PENALTIES", "1".into()),
+            ("PENALTIES", "0".into()),
             ("JUMP_START_PENALTY", "0".into()),
             ("RACE_LAPS", "0".into()),
         ],
     );
     section("OPTIONS", &[("USE_MPH", "0".into())]);
     section("LAP_INVALIDATOR", &[("ALLOWED_TYRES_OUT", "-1".into())]);
-    section(
-        "REMOTE",
-        &[
-            ("ACTIVE", "1".into()),
-            ("SERVER_IP", req.server_ip.clone()),
-            ("SERVER_PORT", req.server_port.to_string()),
-            ("SERVER_HTTP_PORT", req.http_port.to_string()),
-            ("SERVER_NAME", req.server_name.clone()),
-            ("REQUESTED_CAR", req.car_id.clone()),
-            ("GUID", req.guid.clone()),
-            ("PASSWORD", req.password.clone()),
-            ("NAME", req.driver_name.clone()),
-            ("TEAM", String::new()),
-        ],
-    );
+    let mut remote_kv = vec![
+        ("ACTIVE", "1".into()),
+        ("SERVER_IP", req.server_ip.clone()),
+        ("SERVER_PORT", req.server_port.to_string()),
+        ("SERVER_HTTP_PORT", req.http_port.to_string()),
+        ("SERVER_NAME", req.server_name.clone()),
+        ("REQUESTED_CAR", req.car_id.clone()),
+        ("GUID", req.guid.clone()),
+        ("PASSWORD", req.password.clone()),
+        ("NAME", req.driver_name.clone()),
+        ("TEAM", String::new()),
+    ];
+    if req.extended_physics {
+        remote_kv.push(("__CM_EXTENDED", "1".into()));
+    }
+    if let Some(feat) = req.csp_features.as_deref().filter(|f| !f.is_empty()) {
+        remote_kv.push(("__FEATURES", feat.to_string()));
+    }
+    section("REMOTE", &remote_kv);
     section(
         "CAR_0",
         &[
@@ -961,8 +1005,15 @@ mod tests {
             guid: "76561198000000001".into(),
             driver_name: "Driver".into(),
             nationality: "DEU".into(),
+            extended_physics: true,
+            csp_features: Some("extended-physics".into()),
         };
         let ini = online_race_ini(&req);
+        assert_eq!(ini_value(&ini, "REMOTE", "__CM_EXTENDED"), Some("1"));
+        assert_eq!(
+            ini_value(&ini, "REMOTE", "__FEATURES"),
+            Some("extended-physics")
+        );
         assert_eq!(ini_value(&ini, "REMOTE", "ACTIVE"), Some("1"));
         assert_eq!(ini_value(&ini, "REMOTE", "SERVER_IP"), Some("198.51.100.7"));
         assert_eq!(ini_value(&ini, "REMOTE", "SERVER_PORT"), Some("9600"));

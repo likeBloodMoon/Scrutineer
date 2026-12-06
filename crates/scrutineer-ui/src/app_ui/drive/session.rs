@@ -6,21 +6,23 @@ impl ScrutineerUi {
     pub(super) fn session_card(&mut self, ui: &mut Ui, p: &Palette, track: Option<&Track>) {
         card(ui, p, txt("drive-session"), |ui| {
             self.mode_segments(ui, p);
-            if self.drive_form.mode == SessionMode::Race {
+            if self.drive_form.mode.has_opponents() {
                 let max = max_opponents(track, self.drive_form.layout_id.as_deref());
                 self.drive_form.opponents = self.drive_form.opponents.min(max);
                 ui.add_space(Spacing::LG);
                 ui.horizontal_wrapped(|ui| {
                     ui.spacing_mut().item_spacing = Vec2::new(Spacing::XXL, Spacing::MD);
-                    stepper(
-                        ui,
-                        p,
-                        txt("drive-laps"),
-                        &mut self.drive_form.laps,
-                        1..=99,
-                        "",
-                        None,
-                    );
+                    if self.drive_form.mode == SessionMode::Race {
+                        stepper(
+                            ui,
+                            p,
+                            txt("drive-laps"),
+                            &mut self.drive_form.laps,
+                            1..=99,
+                            "",
+                            None,
+                        );
+                    }
                     let max_note = txtf("drive-max", &[("n", &max.to_string())]);
                     stepper(
                         ui,
@@ -41,6 +43,20 @@ impl ScrutineerUi {
                         None,
                     );
                 });
+                ui.add_space(Spacing::MD);
+                ui.horizontal_wrapped(|ui| {
+                    field_label(ui, p, "AI Grid");
+                    ui.add_space(Spacing::SM);
+                    for (kind, label) in [
+                        (AiGridKind::SameCar, "Same car"),
+                        (AiGridKind::SameClass, "Same class"),
+                        (AiGridKind::Mixed, "Mixed field"),
+                    ] {
+                        if filter_chip(ui, p, label, self.drive_ui.ai_grid == kind).clicked() {
+                            self.drive_ui.ai_grid = kind;
+                        }
+                    }
+                });
             }
             ui.add_space(Spacing::LG);
             field_label(ui, p, txt("drive-grip"));
@@ -57,9 +73,102 @@ impl ScrutineerUi {
         });
     }
 
+    pub(super) fn realism_card(&mut self, ui: &mut Ui, p: &Palette, actions: &mut Vec<UiAction>) {
+        let mut changed = false;
+        card(ui, p, "Realism & Assists", |ui| {
+            let a = &mut self.ac_settings.assists;
+            ui.horizontal_wrapped(|ui| {
+                field_label(ui, p, "Traction Control");
+                for (v, lbl) in [(0u8, "Off"), (1, "Factory"), (2, "On")] {
+                    if filter_chip(ui, p, lbl, a.traction_control == v).clicked() {
+                        a.traction_control = v;
+                        changed = true;
+                    }
+                }
+                ui.add_space(Spacing::LG);
+                field_label(ui, p, "ABS");
+                for (v, lbl) in [(0u8, "Off"), (1, "Factory"), (2, "On")] {
+                    if filter_chip(ui, p, lbl, a.abs == v).clicked() {
+                        a.abs = v;
+                        changed = true;
+                    }
+                }
+            });
+            ui.add_space(Spacing::SM);
+            ui.horizontal_wrapped(|ui| {
+                if filter_chip(ui, p, "Tyre blankets", a.tyre_blankets).clicked() {
+                    a.tyre_blankets = !a.tyre_blankets;
+                    changed = true;
+                }
+                if filter_chip(ui, p, "Auto clutch", a.auto_clutch).clicked() {
+                    a.auto_clutch = !a.auto_clutch;
+                    changed = true;
+                }
+                if filter_chip(ui, p, "Penalties", a.penalties).clicked() {
+                    a.penalties = !a.penalties;
+                    changed = true;
+                }
+            });
+            ui.add_space(Spacing::SM);
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing.x = Spacing::LG;
+                ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new(format!("Damage {}%", a.damage_pct))
+                            .font(TypeScale::caption())
+                            .color(p.text_secondary),
+                    );
+                    if ui
+                        .add(egui::Slider::new(&mut a.damage_pct, 0..=100).show_value(false))
+                        .changed()
+                    {
+                        changed = true;
+                    }
+                });
+                ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new(format!("Fuel {:.1}×", a.fuel_rate))
+                            .font(TypeScale::caption())
+                            .color(p.text_secondary),
+                    );
+                    if ui
+                        .add(
+                            egui::Slider::new(&mut a.fuel_rate, 0.0..=2.0)
+                                .step_by(0.1)
+                                .show_value(false),
+                        )
+                        .changed()
+                    {
+                        changed = true;
+                    }
+                });
+                ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new(format!("Tyre wear {:.1}×", a.tyre_wear_rate))
+                            .font(TypeScale::caption())
+                            .color(p.text_secondary),
+                    );
+                    if ui
+                        .add(
+                            egui::Slider::new(&mut a.tyre_wear_rate, 0.0..=2.0)
+                                .step_by(0.1)
+                                .show_value(false),
+                        )
+                        .changed()
+                    {
+                        changed = true;
+                    }
+                });
+            });
+        });
+        if changed {
+            actions.push(UiAction::SaveAssists(self.ac_settings.assists.clone()));
+        }
+    }
+
     pub(super) fn mode_segments(&mut self, ui: &mut Ui, p: &Palette) {
         let w = ui.available_width();
-        let seg_w = ((w - 2.0 * Spacing::SM) / 3.0).floor();
+        let seg_w = ((w - 3.0 * Spacing::SM) / 4.0).floor();
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = Spacing::SM;
             // One highlight that glides between the cards: fill under them, ring on top.
@@ -76,6 +185,11 @@ impl ScrutineerUi {
                     SessionMode::Hotlap,
                     "drive-mode-hotlap",
                     "drive-mode-hotlap-desc",
+                ),
+                (
+                    SessionMode::TrackDay,
+                    "drive-mode-trackday",
+                    "drive-mode-trackday-desc",
                 ),
                 (SessionMode::Race, "drive-mode-race", "drive-mode-race-desc"),
             ] {

@@ -2,7 +2,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 use egui::{
-    Align, CornerRadius, FontId, Id, Layout, Margin, RichText, ScrollArea, Sense, Stroke,
+    Align, Color32, CornerRadius, FontId, Id, Layout, Margin, RichText, ScrollArea, Sense, Stroke,
     TextureHandle, Ui, Vec2,
 };
 use scrutineer_online::check_missing_content;
@@ -572,7 +572,7 @@ impl ScrutineerUi {
         let check = check_missing_content(srv, &installed_cars, &installed_tracks);
         let track_obj = snap.tracks.iter().find(|t| t.id == srv.track_id);
 
-        // 1. Track Hero 16:9 Preview
+        // 1. Track Hero 16:9 Preview with broadcast scrim, track outline overlay, and track/weather caption
         let track_preview = track_obj.and_then(|t| {
             if !srv.layout_id.is_empty() {
                 t.layouts
@@ -584,6 +584,20 @@ impl ScrutineerUi {
                 t.preview.as_deref()
             }
         });
+        let track_outline = track_obj.and_then(|t| {
+            if !srv.layout_id.is_empty() {
+                t.layouts
+                    .iter()
+                    .find(|l| l.id == srv.layout_id)
+                    .and_then(|l| l.outline.as_deref())
+                    .or(t.outline.as_deref())
+            } else {
+                t.outline.as_deref()
+            }
+        });
+        let track_display = track_obj
+            .map(|t| t.name.as_str())
+            .unwrap_or(srv.track_id.as_str());
         let w = ui.available_width();
         let h = (w * 9.0 / 16.0).round();
         let (hero_rect, _) = ui.allocate_exact_size(Vec2::new(w, h), Sense::hover());
@@ -598,30 +612,158 @@ impl ScrutineerUi {
             hero_tex.as_ref(),
         );
 
-        // 2. Title + Track/CSP subtitle
+        // Smooth bottom dark gradient scrim so overlay text stays crisp over any track preview.
+        let painter = ui.painter();
+        let scrim_steps = 8;
+        let scrim_top = hero_rect.top() + hero_rect.height() * 0.42;
+        let step_h = (hero_rect.bottom() - scrim_top) / scrim_steps as f32;
+        for i in 0..scrim_steps {
+            let t = (i + 1) as f32 / scrim_steps as f32;
+            let alpha = (t * t * 215.0) as u8;
+            let y0 = scrim_top + i as f32 * step_h;
+            let y1 = if i + 1 == scrim_steps {
+                hero_rect.bottom()
+            } else {
+                y0 + step_h + 0.5
+            };
+            let band = egui::Rect::from_min_max(
+                egui::Pos2::new(hero_rect.left(), y0),
+                egui::Pos2::new(hero_rect.right(), y1),
+            );
+            let cr = if i + 1 == scrim_steps {
+                CornerRadius {
+                    nw: 0,
+                    ne: 0,
+                    sw: Radius::LG,
+                    se: Radius::LG,
+                }
+            } else {
+                CornerRadius::ZERO
+            };
+            painter.rect_filled(band, cr, Color32::from_black_alpha(alpha));
+        }
+
+        // Circuit outline silhouette in top-right corner of the hero.
+        if let Some(outline_tex) = track_outline.and_then(&mut *get_thumb) {
+            let max_box = (hero_rect.height() * 0.42).clamp(48.0, 92.0);
+            let tsize = outline_tex.size_vec2();
+            let aspect = if tsize.y > 0.0 {
+                tsize.x / tsize.y
+            } else {
+                1.0
+            };
+            let (ow, oh) = if aspect >= 1.0 {
+                (max_box, (max_box / aspect).max(20.0))
+            } else {
+                ((max_box * aspect).max(20.0), max_box)
+            };
+            let pad = 10.0;
+            let orect = egui::Rect::from_min_size(
+                egui::Pos2::new(hero_rect.right() - ow - pad, hero_rect.top() + pad),
+                Vec2::new(ow, oh),
+            );
+            painter.rect_filled(
+                orect.expand(5.0),
+                CornerRadius::same(Radius::MD),
+                Color32::from_black_alpha(115),
+            );
+            painter.image(
+                outline_tex.id(),
+                orect,
+                egui::Rect::from_min_max(egui::Pos2::ZERO, egui::Pos2::new(1.0, 1.0)),
+                Color32::from_rgba_unmultiplied(245, 248, 255, 220),
+            );
+        }
+
+        // Bottom-left track & weather overlay inside hero.
+        let hero_caption = if srv.layout_id.is_empty() {
+            track_display.to_string()
+        } else {
+            format!("{track_display} · {}", srv.layout_id)
+        };
+        let weather_line = live
+            .and_then(|d| d.weather_summary.as_deref())
+            .unwrap_or("");
+        let text_x = hero_rect.left() + 14.0;
+        let bottom_y = hero_rect.bottom() - 12.0;
+        if !weather_line.is_empty() {
+            painter.text(
+                egui::Pos2::new(text_x, bottom_y - 16.0),
+                egui::Align2::LEFT_BOTTOM,
+                &hero_caption,
+                FontId::new(TypeScale::SUBHEAD, semibold_family()),
+                Color32::from_rgb(245, 248, 255),
+            );
+            painter.text(
+                egui::Pos2::new(text_x, bottom_y),
+                egui::Align2::LEFT_BOTTOM,
+                weather_line,
+                TypeScale::caption(),
+                Color32::from_rgba_unmultiplied(215, 224, 240, 230),
+            );
+        } else {
+            painter.text(
+                egui::Pos2::new(text_x, bottom_y),
+                egui::Align2::LEFT_BOTTOM,
+                &hero_caption,
+                FontId::new(TypeScale::SUBHEAD, semibold_family()),
+                Color32::from_rgb(245, 248, 255),
+            );
+        }
+        painter.rect_stroke(
+            hero_rect,
+            CornerRadius::same(Radius::LG),
+            Stroke::new(1.0, p.border_subtle),
+            egui::StrokeKind::Inside,
+        );
+
+        // 2. Title + CSP / Extended Physics / Readiness badges
         ui.add_space(Spacing::MD);
         ui.label(
             RichText::new(&srv.name)
                 .font(FontId::new(TypeScale::TITLE, semibold_family()))
                 .color(p.text_primary),
         );
-        let track_display = track_obj
-            .map(|t| t.name.as_str())
-            .unwrap_or(srv.track_id.as_str());
-        let csp_str = srv.min_csp.map(|v| format!("CSP {v}+")).unwrap_or_default();
+        ui.add_space(Spacing::XS);
         ui.horizontal_wrapped(|ui| {
-            ui.label(
-                RichText::new(join_meta(&[track_display, &srv.layout_id, &csp_str]))
-                    .font(TypeScale::body())
-                    .color(p.text_secondary),
-            );
             if check.ready {
                 status_badge(ui, p, StatusKind::Success, "Ready to join");
             } else {
                 let n = check.missing_cars.len() + usize::from(check.missing_track.is_some());
                 status_badge(ui, p, StatusKind::Warning, &format!("Missing {n}"));
             }
+            if let Some(min_csp) = srv.min_csp {
+                status_badge(ui, p, StatusKind::Info, &format!("CSP {min_csp}+"));
+            }
+            if live.is_some_and(|d| d.extended_physics) {
+                status_badge(ui, p, StatusKind::Info, "Extended Physics");
+            }
         });
+        if let Some(desc) = live
+            .and_then(|d| d.description.as_deref())
+            .filter(|s| !s.is_empty())
+        {
+            ui.add_space(Spacing::SM);
+            egui::Frame::NONE
+                .fill(p.bg_canvas)
+                .stroke(Stroke::new(1.0, p.border_subtle))
+                .corner_radius(CornerRadius::same(Radius::MD))
+                .inner_margin(Margin::symmetric(12, 8))
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    let shown = if desc.chars().count() > 260 {
+                        let cut: String = desc.chars().take(260).collect();
+                        format!("{cut}…")
+                    } else {
+                        desc.to_string()
+                    };
+                    ui.label(
+                        RichText::new(shown)
+                            .font(TypeScale::caption())
+                            .color(p.text_secondary),
+                    );
+                });
+        }
 
         // 3. Action buttons row
         ui.add_space(Spacing::MD);
@@ -787,6 +929,25 @@ impl ScrutineerUi {
                 "Missing required content",
                 &parts.join("\n"),
             );
+            if let Some(links) = live.map(|d| &d.download_links).filter(|l| !l.is_empty()) {
+                ui.add_space(Spacing::SM);
+                ui.horizontal_wrapped(|ui| {
+                    for (label, url) in links.iter().take(6) {
+                        if button(
+                            ui,
+                            p,
+                            ButtonVariant::Secondary,
+                            &format!("Download {label} ↗"),
+                            true,
+                            false,
+                        )
+                        .clicked()
+                        {
+                            actions.push(UiAction::OpenUrl(url.clone()));
+                        }
+                    }
+                });
+            }
         } else if let Some(car_id) = self.online_ui.selected_car_id.clone() {
             let selected_has_slot = has_free(&car_id);
             let game_running = matches!(snap.drive_status, DriveStatus::Running);
@@ -856,6 +1017,8 @@ impl ScrutineerUi {
                         car_id,
                         skin_id: self.online_ui.selected_skin_id.clone().unwrap_or_default(),
                         password: self.online_ui.password_input.clone(),
+                        extended_physics: live.is_some_and(|d| d.extended_physics),
+                        csp_features: live.and_then(|d| d.csp_features.clone()),
                     });
                 }
             });

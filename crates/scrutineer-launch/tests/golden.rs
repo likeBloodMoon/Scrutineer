@@ -48,6 +48,8 @@ fn request(mode: SessionMode, engine: Engine, time: Time) -> DriveRequest {
         laps: 8,
         opponents: 3,
         ai_level: 92,
+        opponent_cars: Vec::new(),
+        penalties: true,
         time_of_day_min: if night { 21 * 60 } else { 14 * 60 + 30 },
         weather: if night {
             "sol_21_light_rain"
@@ -110,7 +112,8 @@ fn get<'a>(ini: &'a Ini, section: &str, key: &str) -> Option<&'a str> {
 fn check_rules(req: &DriveRequest, engine: Engine, ini_text: &str) {
     let (order, ini) = parse(ini_text);
     let race = req.mode == SessionMode::Race;
-    let cars = if race { 1 + req.opponents } else { 1 };
+    let has_ai = req.mode.has_opponents();
+    let cars = if has_ai { 1 + req.opponents } else { 1 };
 
     // AC refuses to start (or starts a replay / benchmark / online session) without these.
     for s in ["BENCHMARK", "REPLAY", "REMOTE", "RESTART"] {
@@ -129,15 +132,17 @@ fn check_rules(req: &DriveRequest, engine: Engine, ini_text: &str) {
         assert!(ini.contains_key(&format!("CAR_{i}")), "missing [CAR_{i}]");
     }
     assert!(!ini.contains_key(&format!("CAR_{cars}")));
-    if race {
+    if has_ai {
         assert_eq!(get(&ini, "CAR_1", "MODEL"), Some(req.car_id.as_str()));
         assert_eq!(get(&ini, "CAR_1", "SKIN"), Some("01_blue"));
         assert_eq!(get(&ini, "CAR_3", "SKIN"), Some("01_blue"), "skins cycle");
+    }
+    if race {
         assert_eq!(get(&ini, "SESSION_0", "LAPS"), Some("8"));
         assert_eq!(get(&ini, "RACE", "RACE_LAPS"), Some("8"));
     }
     let (session_type, spawn) = match req.mode {
-        SessionMode::Practice => ("1", "PIT"),
+        SessionMode::Practice | SessionMode::TrackDay => ("1", "PIT"),
         SessionMode::Hotlap => ("4", "HOTLAP_START"),
         SessionMode::Race => ("3", "START"),
     };
@@ -254,7 +259,7 @@ fn race_ini_matches_golden_files() {
             }
         }
     }
-    assert_eq!(cases, 18);
+    assert_eq!(cases, 24);
     assert!(
         failures.is_empty(),
         "{}\nRegenerate with UPDATE_GOLDEN=1 cargo test -p scrutineer-launch and review the diff.",

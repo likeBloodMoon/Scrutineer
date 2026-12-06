@@ -74,6 +74,8 @@ pub fn txt(id: &'static str) -> &'static str {
         "drive-layout" => "Layout",
         "drive-mode-practice-desc" => "Free laps from the pits",
         "drive-mode-hotlap-desc" => "Flying laps on an empty track",
+        "drive-mode-trackday" => "Track Day",
+        "drive-mode-trackday-desc" => "Open pits with AI traffic on track",
         "drive-mode-race-desc" => "Start from the grid against AI",
         "drive-max" => "max {n}",
         "drive-grip" => "Track surface",

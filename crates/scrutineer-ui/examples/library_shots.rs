@@ -329,6 +329,10 @@ impl eframe::App for ShotApp {
             evo_mods_dir: None,
             evo_mods: &[],
             evo_error: None,
+            ac_settings: &Default::default(),
+            mod_sizes: &HashMap::new(),
+            replays: &[],
+            setups: &[],
         };
 
         let _ = self.ui.update(ctx, &snap, |path| {

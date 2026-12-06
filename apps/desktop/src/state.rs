@@ -173,6 +173,30 @@ pub fn open_in_file_manager(path: &Path) {
     }
 }
 
+/// Open an external `http://` or `https://` URL in the default browser without shell expansion.
+pub fn open_external_url(url: &str) {
+    let trimmed = url.trim();
+    if !(trimmed.starts_with("https://") || trimmed.starts_with("http://"))
+        || trimmed.chars().any(|c| c.is_control() || c.is_whitespace())
+    {
+        return;
+    }
+    #[cfg(windows)]
+    {
+        let _ = Command::new("rundll32.exe")
+            .args(["url.dll,FileProtocolHandler", trimmed])
+            .spawn();
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let _ = Command::new("open").arg(trimmed).spawn();
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        let _ = Command::new("xdg-open").arg(trimmed).spawn();
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

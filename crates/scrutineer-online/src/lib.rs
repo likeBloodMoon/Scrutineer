@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
 use std::path::Path;
@@ -41,13 +41,40 @@ pub struct ServerSlot {
     pub connected: bool,
 }
 
-/// Live players and car-slot availability fetched on-demand when inspecting a server.
+/// Live players, car-slot availability, and optional CSP `/api/details` metadata
+/// fetched on-demand when inspecting a server.
 #[derive(Debug, Clone)]
 pub struct ServerLiveDetails {
     pub server_key: String,
     pub slots: Vec<ServerSlot>,
     pub ping_ms: Option<u32>,
     pub error: Option<String>,
+    /// True when the server advertises CSP Extended Server Physics / AssettoServer extensions.
+    pub extended_physics: bool,
+    /// Optional CSP features string (`__FEATURES` in `[REMOTE]`).
+    pub csp_features: Option<String>,
+    /// Server description / rules text from `/api/details`.
+    pub description: Option<String>,
+    /// Optional download URLs keyed by car/track ID (or `"track"` / `"pack"`).
+    pub download_links: HashMap<String, String>,
+    /// Weather / temperature summary from `/api/details`, if available.
+    pub weather_summary: Option<String>,
+}
+
+impl ServerLiveDetails {
+    fn empty_err(server_key: String, ping_ms: Option<u32>, error: String) -> Self {
+        Self {
+            server_key,
+            slots: Vec::new(),
+            ping_ms,
+            error: Some(error),
+            extended_physics: false,
+            csp_features: None,
+            description: None,
+            download_links: HashMap::new(),
+            weather_summary: None,
+        }
+    }
 }
 
 impl ServerInfo {
@@ -173,8 +200,9 @@ pub fn probe_direct_server(ip: &str, http_port: u16) -> Result<ServerInfo, Strin
     Ok(info)
 }
 
-/// Fetch live connected players and car slots from `http://<ip>:<cport>/JSON|`.
-pub fn fetch_server_details(ip: &str, cport: u16) -> ServerLiveDetails {
+/// Fetch live connected players and car slots from `http://<ip>:<cport>/JSON|`,
+/// plus optional CSP extended metadata & download links from `http://<ip>:<cport>/api/details`.
+pub fn fetch_server_details(ip: &str, cport: u16, steam_id: Option<&str>) -> ServerLiveDetails {
     let server_key = format!("{ip}:{cport}");
     let client = match reqwest::blocking::Client::builder()
         .timeout(Duration::from_secs(4))
@@ -182,12 +210,7 @@ pub fn fetch_server_details(ip: &str, cport: u16) -> ServerLiveDetails {
     {
         Ok(c) => c,
         Err(e) => {
-            return ServerLiveDetails {
-                server_key,
-                slots: Vec::new(),
-                ping_ms: None,
-                error: Some(format!("HTTP error: {e}")),
-            };
+            return ServerLiveDetails::empty_err(server_key, None, format!("HTTP error: {e}"));
         }
     };
     let url = format!("http://{ip}:{cport}/JSON|");
@@ -195,47 +218,141 @@ pub fn fetch_server_details(ip: &str, cport: u16) -> ServerLiveDetails {
     let resp = match client.get(&url).send() {
         Ok(r) if r.status().is_success() => r,
         Ok(r) => {
-            return ServerLiveDetails {
+            return ServerLiveDetails::empty_err(
                 server_key,
-                slots: Vec::new(),
-                ping_ms: None,
-                error: Some(format!("Server returned HTTP {}", r.status().as_u16())),
-            };
+                None,
+                format!("Server returned HTTP {}", r.status().as_u16()),
+            );
         }
         Err(_) => {
-            return ServerLiveDetails {
+            return ServerLiveDetails::empty_err(
                 server_key,
-                slots: Vec::new(),
-                ping_ms: None,
-                error: Some("Server didn't respond to live slot query (/JSON|).".into()),
-            };
+                None,
+                "Server didn't respond to live slot query (/JSON|).".into(),
+            );
         }
     };
     let ping_ms = Some(t0.elapsed().as_millis().min(9999) as u32);
     let body = match resp.text() {
         Ok(b) => b,
         Err(e) => {
-            return ServerLiveDetails {
-                server_key,
-                slots: Vec::new(),
-                ping_ms,
-                error: Some(format!("Read error: {e}")),
-            };
+            return ServerLiveDetails::empty_err(server_key, ping_ms, format!("Read error: {e}"));
         }
     };
-    match parse_server_json_slots(&body) {
+    let mut details = match parse_server_json_slots(&body) {
         Ok(slots) => ServerLiveDetails {
             server_key,
             slots,
             ping_ms,
             error: None,
+            extended_physics: false,
+            csp_features: None,
+            description: None,
+            download_links: HashMap::new(),
+            weather_summary: None,
         },
-        Err(e) => ServerLiveDetails {
-            server_key,
-            slots: Vec::new(),
-            ping_ms,
-            error: Some(format!("Invalid live JSON: {e}")),
-        },
+        Err(e) => {
+            return ServerLiveDetails::empty_err(
+                server_key,
+                ping_ms,
+                format!("Invalid live JSON: {e}"),
+            );
+        }
+    };
+
+    // Best-effort CSP / AssettoServer `/api/details` query (short 2.5 s timeout).
+    let guid = steam_id.unwrap_or("-1");
+    let details_url = format!("http://{ip}:{cport}/api/details?guid={guid}");
+    if let Ok(dresp) = client
+        .get(&details_url)
+        .timeout(Duration::from_millis(2500))
+        .send()
+        && dresp.status().is_success()
+        && let Ok(dtext) = dresp.text()
+    {
+        apply_csp_details(&dtext, &mut details);
+    }
+
+    details
+}
+
+/// Parse CSP / AssettoServer `/api/details` JSON into `ServerLiveDetails`.
+pub fn apply_csp_details(raw: &str, out: &mut ServerLiveDetails) {
+    let Ok(val) = serde_json::from_str::<serde_json::Value>(raw) else {
+        return;
+    };
+    if let Some(desc) = val.get("description").and_then(|v| v.as_str()) {
+        let trimmed = desc.trim();
+        if !trimmed.is_empty() {
+            out.description = Some(trimmed.to_string());
+        }
+    }
+    if val
+        .get("cspRequired")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false)
+        || val.get("cspExtraOptions").is_some()
+        || val.get("features").is_some()
+    {
+        out.extended_physics = true;
+    }
+    if let Some(feat) = val.get("features").and_then(|v| v.as_str())
+        && !feat.trim().is_empty()
+    {
+        out.csp_features = Some(feat.trim().to_string());
+    }
+    // Extract download URLs from `content.cars.<id>.url`, `content.track.url`, or top-level `downloadUrl`.
+    if let Some(pack_url) = val
+        .get("downloadUrl")
+        .or_else(|| val.get("downloadURL"))
+        .and_then(|v| v.as_str())
+        .filter(|u| u.starts_with("http://") || u.starts_with("https://"))
+    {
+        out.download_links
+            .insert("pack".into(), pack_url.to_string());
+    }
+    if let Some(content) = val.get("content") {
+        if let Some(track_url) = content
+            .get("track")
+            .and_then(|t| t.get("url"))
+            .and_then(|v| v.as_str())
+            .filter(|u| u.starts_with("http://") || u.starts_with("https://"))
+        {
+            out.download_links
+                .insert("track".into(), track_url.to_string());
+        }
+        if let Some(cars_map) = content.get("cars").and_then(|c| c.as_object()) {
+            for (car_id, info) in cars_map {
+                if let Some(url) = info
+                    .get("url")
+                    .and_then(|v| v.as_str())
+                    .filter(|u| u.starts_with("http://") || u.starts_with("https://"))
+                {
+                    out.download_links.insert(car_id.clone(), url.to_string());
+                }
+            }
+        }
+    }
+    // Optional ambient/road temperature or weather label
+    let amb = val.get("ambientTemperature").and_then(|v| v.as_f64());
+    let road = val.get("roadTemperature").and_then(|v| v.as_f64());
+    let weather = val
+        .get("weather")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let mut parts = Vec::new();
+    if let Some(w) = weather {
+        parts.push(w.to_string());
+    }
+    if let Some(a) = amb {
+        parts.push(format!("{a:.0} °C air"));
+    }
+    if let Some(r) = road {
+        parts.push(format!("{r:.0} °C road"));
+    }
+    if !parts.is_empty() {
+        out.weather_summary = Some(parts.join(" · "));
     }
 }
 
@@ -486,5 +603,35 @@ mod tests {
         assert_eq!(slots.len(), 1);
         assert!(slots[0].connected);
         assert_eq!(slots[0].driver_name, "Alice");
+
+        // CSP /api/details parsing
+        let mut details =
+            ServerLiveDetails::empty_err("1.2.3.4:8081".into(), Some(25), String::new());
+        details.error = None;
+        apply_csp_details(
+            r#"{
+                "description": "Clean GT3 racing",
+                "cspRequired": true,
+                "features": "extended-physics",
+                "ambientTemperature": 22.0,
+                "roadTemperature": 31.0,
+                "content": {
+                    "track": {"url": "https://example.com/track.zip"},
+                    "cars": {"mod_gt3": {"url": "https://example.com/gt3.zip"}}
+                }
+            }"#,
+            &mut details,
+        );
+        assert!(details.extended_physics);
+        assert_eq!(details.csp_features.as_deref(), Some("extended-physics"));
+        assert_eq!(details.description.as_deref(), Some("Clean GT3 racing"));
+        assert_eq!(
+            details.download_links.get("mod_gt3").map(String::as_str),
+            Some("https://example.com/gt3.zip")
+        );
+        assert_eq!(
+            details.download_links.get("track").map(String::as_str),
+            Some("https://example.com/track.zip")
+        );
     }
 }

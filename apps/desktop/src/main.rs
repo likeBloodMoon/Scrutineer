@@ -5,6 +5,7 @@ mod state;
 mod thumbs;
 mod watcher;
 
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 use std::thread;
@@ -13,8 +14,10 @@ use std::time::{Duration, Instant};
 use eframe::egui;
 use scrutineer_content::{Car, ScanReport, Track, scan_library, scan_library_cached};
 use scrutineer_evo::EvoMod;
-use scrutineer_install::{ArchivePreview, DisabledMod, ModKind, UndoOp};
-use scrutineer_launch::{DriveOutcome, DriveRequest, LaunchError, OnlineJoinRequest};
+use scrutineer_install::{ArchivePreview, DisabledMod, ModKind, ReplayEntry, SetupEntry, UndoOp};
+use scrutineer_launch::{
+    AcGameSettings, DriveOutcome, DriveRequest, LaunchError, OnlineJoinRequest,
+};
 use scrutineer_online::{OnlineFetchResult, ServerInfo, ServerLiveDetails};
 use scrutineer_paths::AcPaths;
 use scrutineer_ui::{
@@ -23,7 +26,7 @@ use scrutineer_ui::{
 
 use crate::laps::{BestLapMap, LapStore};
 use crate::state::{
-    SavedSmartList, UserState, cache_db_path, laps_db_path, online_cache_path,
+    SavedSmartList, UserState, cache_db_path, laps_db_path, online_cache_path, open_external_url,
     open_in_file_manager, thumb_cache_dir,
 };
 use crate::thumbs::ThumbCache;
@@ -132,6 +135,12 @@ struct DesktopApp {
     evo_build_mtime: Option<u64>,
     evo_mods: Vec<EvoMod>,
     evo_error: Option<String>,
+    /// Core AC & CSP settings (`cfg/*.ini`) + mod disk sizes + replays/setups.
+    ac_settings: AcGameSettings,
+    mod_sizes: HashMap<String, u64>,
+    mod_sizes_rx: Option<Receiver<HashMap<String, u64>>>,
+    replays: Vec<ReplayEntry>,
+    setups: Vec<SetupEntry>,
 }
 
 impl DesktopApp {
@@ -211,6 +220,11 @@ impl DesktopApp {
             evo_build_mtime,
             evo_mods,
             evo_error: None,
+            ac_settings: AcGameSettings::default(),
+            mod_sizes: HashMap::new(),
+            mod_sizes_rx: None,
+            replays: Vec::new(),
+            setups: Vec::new(),
         };
         app.refresh_game_info();
         let prefs = app.saved_preferences();
@@ -240,6 +254,17 @@ impl DesktopApp {
             .and_then(scrutineer_launch::read_driver_identity)
         {
             self.driver = identity;
+        }
+        if let Some(p) = &self.paths {
+            self.ac_settings =
+                scrutineer_launch::load_game_settings(&p.install_dir, self.docs_dir.as_deref());
+        }
+        if let Some(docs) = self.docs_dir.as_deref() {
+            self.replays = scrutineer_install::list_replays(docs);
+            self.setups = scrutineer_install::list_setups(docs);
+        } else {
+            self.replays.clear();
+            self.setups.clear();
         }
     }
 
@@ -295,6 +320,7 @@ impl DesktopApp {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn start_online_join(
         &mut self,
         ctx: &egui::Context,
@@ -302,6 +328,8 @@ impl DesktopApp {
         car_id: String,
         skin_id: String,
         password: String,
+        extended_physics: bool,
+        csp_features: Option<String>,
     ) {
         if self.drive_rx.is_some() {
             return;
@@ -346,6 +374,8 @@ impl DesktopApp {
             guid: self.steam_id.clone().unwrap_or_default(),
             driver_name: self.driver.0.clone(),
             nationality: self.driver.1.clone(),
+            extended_physics,
+            csp_features,
         };
         match scrutineer_launch::launch_online(&paths.install_dir, &docs, &req) {
             Ok(game) => {
@@ -624,7 +654,7 @@ impl DesktopApp {
         }
     }
 
-    fn poll_scan(&mut self) {
+    fn poll_scan(&mut self, ctx: &egui::Context) {
         let Some(rx) = &self.scan_rx else {
             return;
         };
@@ -637,6 +667,7 @@ impl DesktopApp {
                 self.tracks = report.tracks;
                 self.warnings = report.warnings;
                 self.data_generation += 1;
+                self.start_mod_size_calc(ctx);
             }
             Err(TryRecvError::Disconnected) => {
                 // The scan thread died (panicked) without sending a report.
@@ -644,6 +675,44 @@ impl DesktopApp {
                 self.scan_rx = None;
                 self.warnings
                     .push("Library scan failed unexpectedly. Try Rescan.".to_string());
+            }
+            Err(TryRecvError::Empty) => {}
+        }
+    }
+
+    fn start_mod_size_calc(&mut self, ctx: &egui::Context) {
+        let mut dirs: Vec<(String, PathBuf)> =
+            Vec::with_capacity(self.cars.len() + self.tracks.len());
+        for c in &self.cars {
+            dirs.push((format!("car:{}", c.id), c.dir.clone()));
+        }
+        for t in &self.tracks {
+            dirs.push((format!("track:{}", t.id), t.dir.clone()));
+        }
+        let (tx, rx) = mpsc::channel();
+        let ctx_clone = ctx.clone();
+        self.mod_sizes_rx = Some(rx);
+        thread::spawn(move || {
+            let mut sizes = HashMap::with_capacity(dirs.len());
+            for (k, dir) in dirs {
+                sizes.insert(k, scrutineer_install::dir_size_bytes(&dir));
+            }
+            let _ = tx.send(sizes);
+            ctx_clone.request_repaint();
+        });
+    }
+
+    fn poll_mod_sizes(&mut self) {
+        let Some(rx) = &self.mod_sizes_rx else {
+            return;
+        };
+        match rx.try_recv() {
+            Ok(sizes) => {
+                self.mod_sizes = sizes;
+                self.mod_sizes_rx = None;
+            }
+            Err(TryRecvError::Disconnected) => {
+                self.mod_sizes_rx = None;
             }
             Err(TryRecvError::Empty) => {}
         }
@@ -845,17 +914,73 @@ impl DesktopApp {
                     car_id,
                     skin_id,
                     password,
-                } => self.start_online_join(ctx, *server, car_id, skin_id, password),
+                    extended_physics,
+                    csp_features,
+                } => self.start_online_join(
+                    ctx,
+                    *server,
+                    car_id,
+                    skin_id,
+                    password,
+                    extended_physics,
+                    csp_features,
+                ),
+                UiAction::OpenUrl(url) => open_external_url(&url),
                 UiAction::InspectServer { ip, cport } => {
                     let (tx, rx) = mpsc::channel();
                     let ctx_clone = ctx.clone();
+                    let steam_id = self.steam_id.clone();
                     self.server_details_loading = true;
                     self.details_rx = Some(rx);
                     thread::spawn(move || {
-                        let details = scrutineer_online::fetch_server_details(&ip, cport);
+                        let details = scrutineer_online::fetch_server_details(
+                            &ip,
+                            cport,
+                            steam_id.as_deref(),
+                        );
                         let _ = tx.send(details);
                         ctx_clone.request_repaint();
                     });
+                }
+                UiAction::SaveVideoAudio(va) => {
+                    if let Some(docs) = self.docs_dir.as_deref()
+                        && scrutineer_launch::save_video_audio(docs, &va).is_ok()
+                    {
+                        self.ac_settings.video_audio = va;
+                    }
+                }
+                UiAction::SaveFfb(ffb) => {
+                    if let Some(docs) = self.docs_dir.as_deref()
+                        && scrutineer_launch::save_ffb(docs, &ffb).is_ok()
+                    {
+                        self.ac_settings.ffb = ffb;
+                    }
+                }
+                UiAction::SaveAssists(assists) => {
+                    if let Some(docs) = self.docs_dir.as_deref()
+                        && scrutineer_launch::save_assists(docs, &assists).is_ok()
+                    {
+                        self.ac_settings.assists = assists;
+                    }
+                }
+                UiAction::SaveCspModule { file, enabled } => {
+                    if let Some(docs) = self.docs_dir.as_deref()
+                        && scrutineer_launch::save_csp_module(docs, &file, enabled).is_ok()
+                        && let Some(m) = self
+                            .ac_settings
+                            .csp_modules
+                            .iter_mut()
+                            .find(|m| m.file == file)
+                    {
+                        m.enabled = enabled;
+                    }
+                }
+                UiAction::DeleteReplay(path) => {
+                    if scrutineer_install::delete_replay(&path).is_ok()
+                        && let Some(docs) = self.docs_dir.as_deref()
+                    {
+                        self.replays = scrutineer_install::list_replays(docs);
+                    }
                 }
                 UiAction::ClearCaches => {
                     self.thumbs.clear_disk_cache();
@@ -918,7 +1043,8 @@ impl DesktopApp {
 
 impl eframe::App for DesktopApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        self.poll_scan();
+        self.poll_scan(ctx);
+        self.poll_mod_sizes();
         self.poll_drive();
         self.poll_mod_job(ctx);
         self.poll_online();
@@ -1017,6 +1143,10 @@ impl eframe::App for DesktopApp {
             evo_mods_dir: self.evo_mods_dir.as_deref(),
             evo_mods: &self.evo_mods,
             evo_error: self.evo_error.as_deref(),
+            ac_settings: &self.ac_settings,
+            mod_sizes: &self.mod_sizes,
+            replays: &self.replays,
+            setups: &self.setups,
         };
 
         let actions = self

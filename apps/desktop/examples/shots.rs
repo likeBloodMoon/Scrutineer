@@ -630,6 +630,10 @@ impl eframe::App for ShotApp {
             evo_mods_dir: None,
             evo_mods: &[],
             evo_error: None,
+            ac_settings: &Default::default(),
+            mod_sizes: &std::collections::HashMap::new(),
+            replays: &[],
+            setups: &[],
         };
         // Actions (launch, favourites, …) are ignored: shots never touch the game or state.
         let _ = self

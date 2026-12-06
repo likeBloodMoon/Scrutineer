@@ -24,8 +24,11 @@ use crate::fonts::semibold_family;
 use crate::gamepad::{GamepadInput, NavAction};
 use crate::theme::{Motion, Palette, Radius, Spacing, ThemeMode, TypeScale, apply_theme};
 use scrutineer_evo::EvoMod;
-use scrutineer_install::{ArchivePreview, DisabledMod, ModKind};
-use scrutineer_launch::{DriveOutcome, DriveRequest, GameFeatures, WeatherPreset};
+use scrutineer_install::{ArchivePreview, DisabledMod, ModKind, ReplayEntry, SetupEntry};
+use scrutineer_launch::{
+    AcFfbSettings, AcGameSettings, AcVideoAudio, AssistsConfig, DriveOutcome, DriveRequest,
+    GameFeatures, WeatherPreset,
+};
 use scrutineer_online::{ServerInfo, ServerLiveDetails};
 
 mod chrome;
@@ -165,7 +168,11 @@ pub enum UiAction {
         car_id: String,
         skin_id: String,
         password: String,
+        extended_physics: bool,
+        csp_features: Option<String>,
     },
+    /// Open an external `http://` or `https://` URL (e.g. server mod download link).
+    OpenUrl(String),
     /// Fetch live player list and car slots from `http://<ip>:<cport>/JSON|`.
     InspectServer {
         ip: String,
@@ -173,6 +180,19 @@ pub enum UiAction {
     },
     /// Clear SQLite scan cache, disk thumbnails, and online server cache, then rescan.
     ClearCaches,
+    /// Save Assetto Corsa `video.ini` and `audio.ini` losslessly.
+    SaveVideoAudio(AcVideoAudio),
+    /// Save Assetto Corsa `controls.ini` `[FF]` losslessly.
+    SaveFfb(AcFfbSettings),
+    /// Save Assetto Corsa `assists.ini` losslessly.
+    SaveAssists(AssistsConfig),
+    /// Toggle a CSP extension module (`cfg/extension/<file>`).
+    SaveCspModule {
+        file: String,
+        enabled: bool,
+    },
+    /// Delete a replay file from `Documents/Assetto Corsa/replay`.
+    DeleteReplay(PathBuf),
     /// Install a dropped `.kspkg` car mod into AC EVO's `Saved Games/ACE/mods`.
     InstallEvoKspkg(PathBuf),
     /// Enable or disable an AC EVO `.kspkg` car mod.
@@ -279,6 +299,14 @@ pub struct UiSnapshot<'a> {
     pub evo_mods_dir: Option<&'a Path>,
     pub evo_mods: &'a [EvoMod],
     pub evo_error: Option<&'a str>,
+    /// Core AC & CSP settings loaded from `cfg/*.ini`.
+    pub ac_settings: &'a AcGameSettings,
+    /// Per-mod disk sizes in bytes, keyed by `"car:<id>"` or `"track:<id>"`.
+    pub mod_sizes: &'a HashMap<String, u64>,
+    /// Replays in `Documents/Assetto Corsa/replay`.
+    pub replays: &'a [ReplayEntry],
+    /// Car setups in `Documents/Assetto Corsa/setups`.
+    pub setups: &'a [SetupEntry],
 }
 
 /// Pure UI state machine — performs zero disk or network I/O.
@@ -332,6 +360,9 @@ pub struct ScrutineerUi {
     evo_ui: evo::EvoUiState,
     mods_ui: mods::ModsUiState,
     online_ui: online::OnlineUiState,
+    pub(crate) settings_tab: settings::SettingsTab,
+    pub(crate) ac_settings: AcGameSettings,
+    ac_settings_seeded: bool,
 
     pub selected_car: Option<usize>,
     pub selected_skin: usize,
@@ -410,6 +441,9 @@ impl ScrutineerUi {
             evo_ui: evo::EvoUiState::default(),
             mods_ui: mods::ModsUiState::default(),
             online_ui: online::OnlineUiState::default(),
+            settings_tab: settings::SettingsTab::General,
+            ac_settings: AcGameSettings::default(),
+            ac_settings_seeded: false,
             selected_car: None,
             selected_skin: 0,
             show_all_skins: false,
@@ -551,6 +585,10 @@ impl ScrutineerUi {
             let auto_brands = build_auto_brand_map(snap.cars);
             self.car_brands = build_car_brands(snap.cars, &auto_brands, snap.brand_aliases);
             self.filters_dirty = true;
+            if !self.ac_settings_seeded || data_changed {
+                self.ac_settings = snap.ac_settings.clone();
+                self.ac_settings_seeded = true;
+            }
         }
         if self.filters_dirty {
             self.refresh_filters(snap);
@@ -1500,6 +1538,10 @@ mod tests {
                 evo_mods_dir: None,
                 evo_mods: &[],
                 evo_error: None,
+                ac_settings: &AcGameSettings::default(),
+                mod_sizes: &HashMap::new(),
+                replays: &[],
+                setups: &[],
             };
             let mut actions = Vec::new();
             let _ = self.ctx.run(egui::RawInput::default(), |ctx| {

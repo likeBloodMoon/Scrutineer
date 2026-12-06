@@ -462,6 +462,129 @@ pub fn format_bytes(bytes: u64) -> String {
     }
 }
 
+/// Recursively sum file sizes inside `dir` (best-effort, skips unreadable entries).
+pub fn dir_size_bytes(dir: &Path) -> u64 {
+    let mut total = 0u64;
+    let mut stack = vec![dir.to_path_buf()];
+    while let Some(cur) = stack.pop() {
+        let Ok(entries) = fs::read_dir(&cur) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let Ok(ft) = entry.file_type() else {
+                continue;
+            };
+            if ft.is_dir() {
+                stack.push(entry.path());
+            } else if ft.is_file()
+                && let Ok(m) = entry.metadata()
+            {
+                total = total.saturating_add(m.len());
+            }
+        }
+    }
+    total
+}
+
+#[derive(Debug, Clone)]
+pub struct ReplayEntry {
+    pub name: String,
+    pub path: PathBuf,
+    pub size_bytes: u64,
+}
+
+#[derive(Debug, Clone)]
+pub struct SetupEntry {
+    pub car_id: String,
+    pub track_id: String,
+    pub name: String,
+    pub path: PathBuf,
+}
+
+/// List saved replays in `Documents/Assetto Corsa/replay` (largest/newest files).
+pub fn list_replays(docs_dir: &Path) -> Vec<ReplayEntry> {
+    let dir = docs_dir.join("replay");
+    let Ok(entries) = fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if !path.is_file() {
+            continue;
+        }
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if name.starts_with('.') {
+            continue;
+        }
+        let size_bytes = entry.metadata().map(|m| m.len()).unwrap_or(0);
+        out.push(ReplayEntry {
+            name,
+            path,
+            size_bytes,
+        });
+    }
+    out.sort_unstable_by(|a, b| b.size_bytes.cmp(&a.size_bytes));
+    out
+}
+
+/// List saved car setups in `Documents/Assetto Corsa/setups/<car>/<track>/*.ini`.
+pub fn list_setups(docs_dir: &Path) -> Vec<SetupEntry> {
+    let root = docs_dir.join("setups");
+    let Ok(cars) = fs::read_dir(root) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for car_entry in cars.flatten() {
+        if !car_entry.file_type().is_ok_and(|t| t.is_dir()) {
+            continue;
+        }
+        let car_id = car_entry.file_name().to_string_lossy().into_owned();
+        let Ok(tracks) = fs::read_dir(car_entry.path()) else {
+            continue;
+        };
+        for track_entry in tracks.flatten() {
+            if !track_entry.file_type().is_ok_and(|t| t.is_dir()) {
+                continue;
+            }
+            let track_id = track_entry.file_name().to_string_lossy().into_owned();
+            let Ok(files) = fs::read_dir(track_entry.path()) else {
+                continue;
+            };
+            for f in files.flatten() {
+                let p = f.path();
+                if p.is_file() && p.extension().is_some_and(|e| e.eq_ignore_ascii_case("ini")) {
+                    let name = p
+                        .file_stem()
+                        .map(|s| s.to_string_lossy().into_owned())
+                        .unwrap_or_default();
+                    out.push(SetupEntry {
+                        car_id: car_id.clone(),
+                        track_id: track_id.clone(),
+                        name,
+                        path: p,
+                    });
+                }
+            }
+        }
+    }
+    out.sort_unstable_by(|a, b| {
+        a.car_id
+            .cmp(&b.car_id)
+            .then_with(|| a.track_id.cmp(&b.track_id))
+            .then_with(|| a.name.cmp(&b.name))
+    });
+    out
+}
+
+/// Delete a replay file from `Documents/Assetto Corsa/replay`.
+pub fn delete_replay(path: &Path) -> Result<(), String> {
+    if !path.is_file() {
+        return Err("Replay file not found.".into());
+    }
+    fs::remove_file(path).map_err(|e| format!("Failed to delete replay: {e}"))
+}
+
 fn active_dir(paths: &AcPaths, kind: ModKind) -> PathBuf {
     match kind {
         ModKind::Car => paths.cars_dir(),

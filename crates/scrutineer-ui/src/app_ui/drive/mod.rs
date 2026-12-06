@@ -59,6 +59,14 @@ const ACTION_BAR_H: f32 = 72.0;
 const MAX_CONTENT_W: f32 = 1120.0;
 const MINUTES_PER_DAY: u32 = 24 * 60;
 
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub(super) enum AiGridKind {
+    #[default]
+    SameCar,
+    SameClass,
+    Mixed,
+}
+
 /// Page-local UI state (picker dialog, expanded sections).
 #[derive(Default)]
 pub(super) struct DriveUiState {
@@ -66,6 +74,7 @@ pub(super) struct DriveUiState {
     /// Set by the gamepad "A" button; consumed by the page.
     pub(super) start_requested: bool,
     show_all_weather: bool,
+    pub(super) ai_grid: AiGridKind,
 }
 
 impl ScrutineerUi {
@@ -183,6 +192,8 @@ impl ScrutineerUi {
                             self.hero_row(ui, p, motion, snap, car, track, get_thumb);
                             ui.add_space(Spacing::LG);
                             self.session_card(ui, p, track);
+                            ui.add_space(Spacing::LG);
+                            self.realism_card(ui, p, actions);
                             ui.add_space(Spacing::LG);
                             self.conditions_card(ui, p, snap);
                             ui.add_space(Spacing::LG);
