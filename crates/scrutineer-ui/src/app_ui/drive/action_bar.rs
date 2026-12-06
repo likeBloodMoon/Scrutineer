@@ -254,15 +254,14 @@ impl ScrutineerUi {
         )) {
             parts.push(format!("PB {}", scrutineer_launch::format_lap(pb_ms)));
         }
-        parts.push(
-            txt(match f.mode {
-                SessionMode::Practice => "drive-mode-practice",
-                SessionMode::Hotlap => "drive-mode-hotlap",
-                SessionMode::TrackDay => "drive-mode-trackday",
-                SessionMode::Race => "drive-mode-race",
-            })
-            .to_string(),
-        );
+        parts.push(match f.mode {
+            SessionMode::Practice => txt("drive-mode-practice").to_string(),
+            SessionMode::Hotlap => txt("drive-mode-hotlap").to_string(),
+            SessionMode::TrackDay => txt("drive-mode-trackday").to_string(),
+            SessionMode::Race => txt("drive-mode-race").to_string(),
+            SessionMode::Drift => "Drift".to_string(),
+            SessionMode::TimeAttack => "Time Attack".to_string(),
+        });
         if f.mode == SessionMode::Race {
             parts.push(format!("{} {}", f.laps, txt("drive-laps").to_lowercase()));
             parts.push(format!("{} AI", f.opponents));

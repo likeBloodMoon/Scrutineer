@@ -50,6 +50,12 @@ fn request(mode: SessionMode, engine: Engine, time: Time) -> DriveRequest {
         ai_level: 92,
         opponent_cars: Vec::new(),
         penalties: true,
+        ballast_kg: 0,
+        restrictor_pct: 0,
+        extended_physics: false,
+        ghost_car: false,
+        ghost_record: true,
+        ghost_advantage_s: 0.0,
         time_of_day_min: if night { 21 * 60 } else { 14 * 60 + 30 },
         weather: if night {
             "sol_21_light_rain"
@@ -145,6 +151,8 @@ fn check_rules(req: &DriveRequest, engine: Engine, ini_text: &str) {
         SessionMode::Practice | SessionMode::TrackDay => ("1", "PIT"),
         SessionMode::Hotlap => ("4", "HOTLAP_START"),
         SessionMode::Race => ("3", "START"),
+        SessionMode::Drift => ("6", "PIT"),
+        SessionMode::TimeAttack => ("5", "PIT"),
     };
     assert_eq!(get(&ini, "SESSION_0", "TYPE"), Some(session_type));
     assert_eq!(get(&ini, "SESSION_0", "SPAWN_SET"), Some(spawn));

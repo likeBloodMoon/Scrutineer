@@ -24,8 +24,8 @@ pub use csp_config::{
     CspControl, CspItem, CspModuleSchema, CspSection, load_csp_modules, save_csp_setting,
 };
 pub use settings::{
-    AcFfbSettings, AcGameSettings, AcVideoAudio, AssistsConfig, load_game_settings, save_assists,
-    save_csp_module, save_ffb, save_video_audio,
+    AcFfbSettings, AcGameSettings, AcVideoAudio, AssistsConfig, AssistsPreset, load_game_settings,
+    save_assists, save_csp_module, save_ffb, save_video_audio,
 };
 
 /// Assetto Corsa's Steam app ID, passed to `acs.exe` so the Steam API initialises
@@ -43,6 +43,10 @@ pub enum SessionMode {
     TrackDay,
     /// Race against AI opponents from a standing start.
     Race,
+    /// Drift points session from the pits.
+    Drift,
+    /// Time Attack checkpoint session from the pits.
+    TimeAttack,
 }
 
 impl SessionMode {
@@ -55,6 +59,8 @@ impl SessionMode {
             Self::Hotlap => ("Hotlap", 4, "HOTLAP_START"),
             Self::TrackDay => ("Track Day", 1, "PIT"),
             Self::Race => ("Quick Race", 3, "START"),
+            Self::Drift => ("Drift", 6, "PIT"),
+            Self::TimeAttack => ("Time Attack", 5, "PIT"),
         }
     }
 
@@ -150,6 +156,24 @@ pub struct DriveRequest {
     /// Enable cut-track penalties in `[RACE] PENALTIES`.
     #[serde(default = "default_penalties")]
     pub penalties: bool,
+    /// Added car ballast in kilograms (`[CAR_0] BALLAST`, 0..=200).
+    #[serde(default)]
+    pub ballast_kg: u32,
+    /// Engine power restrictor in percent (`[CAR_0] RESTRICTOR`, 0..=100).
+    #[serde(default)]
+    pub restrictor_pct: u32,
+    /// Enable CSP extended physics (`[RACE] __CM_EXTENDED_PHYSICS=1`).
+    #[serde(default)]
+    pub extended_physics: bool,
+    /// Enable ghost car in Hotlap (`[GHOST_CAR]`).
+    #[serde(default)]
+    pub ghost_car: bool,
+    /// Record new best-lap ghost in Hotlap (`[GHOST_CAR] RECORDING`).
+    #[serde(default = "default_penalties")]
+    pub ghost_record: bool,
+    /// Ghost car lead/lag in seconds (`[GHOST_CAR] SECONDS_ADVANTAGE`).
+    #[serde(default)]
+    pub ghost_advantage_s: f32,
     /// Session date as Unix seconds at midnight; [`launch`] fills in today. Written as
     /// `__CM_DATE`: without it, CSP's Weather FX starts at the wall-clock time and
     /// ignores the chosen time of day.
@@ -180,6 +204,12 @@ impl Default for DriveRequest {
             opponent_skins: Vec::new(),
             opponent_cars: Vec::new(),
             penalties: true,
+            ballast_kg: 0,
+            restrictor_pct: 0,
+            extended_physics: false,
+            ghost_car: false,
+            ghost_record: true,
+            ghost_advantage_s: 0.0,
             session_day: None,
         }
     }
@@ -232,23 +262,45 @@ pub fn race_ini(req: &DriveRequest) -> String {
     section("REPLAY", &[("ACTIVE", "0".into())]);
     section("REMOTE", &[("ACTIVE", "0".into())]);
     section("RESTART", &[("ACTIVE", "0".into())]);
-    section(
-        "RACE",
-        &[
-            ("MODEL", req.car_id.clone()),
-            ("MODEL_CONFIG", String::new()),
-            ("SKIN", req.skin_id.clone()),
-            ("TRACK", req.track_id.clone()),
-            ("CONFIG_TRACK", layout.to_string()),
-            ("AI_LEVEL", ai_level.to_string()),
-            ("CARS", (1 + opponents).to_string()),
-            ("DRIFT_MODE", "0".into()),
-            ("FIXED_SETUP", "0".into()),
-            ("PENALTIES", if req.penalties { "1" } else { "0" }.into()),
-            ("JUMP_START_PENALTY", "0".into()),
-            ("RACE_LAPS", laps.to_string()),
-        ],
-    );
+    let mut race_kv = vec![
+        ("MODEL", req.car_id.clone()),
+        ("MODEL_CONFIG", String::new()),
+        ("SKIN", req.skin_id.clone()),
+        ("TRACK", req.track_id.clone()),
+        ("CONFIG_TRACK", layout.to_string()),
+        ("AI_LEVEL", ai_level.to_string()),
+        ("CARS", (1 + opponents).to_string()),
+        (
+            "DRIFT_MODE",
+            if req.mode == SessionMode::Drift {
+                "1"
+            } else {
+                "0"
+            }
+            .into(),
+        ),
+        ("FIXED_SETUP", "0".into()),
+        ("PENALTIES", if req.penalties { "1" } else { "0" }.into()),
+        ("JUMP_START_PENALTY", "0".into()),
+        ("RACE_LAPS", laps.to_string()),
+    ];
+    if req.extended_physics {
+        race_kv.push(("__CM_EXTENDED_PHYSICS", "1".into()));
+    }
+    section("RACE", &race_kv);
+    if req.ghost_car && req.mode == SessionMode::Hotlap {
+        section(
+            "GHOST_CAR",
+            &[
+                ("RECORDING", if req.ghost_record { "1" } else { "0" }.into()),
+                ("PLAYING", "1".into()),
+                ("SECONDS_ADVANTAGE", format!("{:.2}", req.ghost_advantage_s)),
+                ("LOAD", "1".into()),
+                ("FILE", String::new()),
+                ("ENABLED", "1".into()),
+            ],
+        );
+    }
     section("OPTIONS", &[("USE_MPH", "0".into())]);
     section("LAP_INVALIDATOR", &[("ALLOWED_TYRES_OUT", "-1".into())]);
     section(
@@ -259,8 +311,8 @@ pub fn race_ini(req: &DriveRequest) -> String {
             // "-" means "the player car from [RACE] MODEL".
             ("MODEL", "-".into()),
             ("MODEL_CONFIG", String::new()),
-            ("BALLAST", "0".into()),
-            ("RESTRICTOR", "0".into()),
+            ("BALLAST", req.ballast_kg.min(200).to_string()),
+            ("RESTRICTOR", req.restrictor_pct.min(100).to_string()),
             ("DRIVER_NAME", req.driver_name.clone()),
             ("NATIONALITY", req.nationality.clone()),
             ("NATION_CODE", req.nationality.clone()),

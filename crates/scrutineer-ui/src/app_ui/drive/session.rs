@@ -1,11 +1,71 @@
 //! Session card: mode, race settings and track surface.
 
+use crate::components::{status_badge, toggle_switch};
+
 use super::*;
 
 impl ScrutineerUi {
     pub(super) fn session_card(&mut self, ui: &mut Ui, p: &Palette, track: Option<&Track>) {
         card(ui, p, txt("drive-session"), |ui| {
             self.mode_segments(ui, p);
+            ui.add_space(Spacing::SM);
+            ui.horizontal_wrapped(|ui| {
+                ui.label(
+                    RichText::new("More modes:")
+                        .font(TypeScale::caption())
+                        .color(p.text_muted),
+                );
+                for (mode, label) in [
+                    (SessionMode::Drift, "Drift"),
+                    (SessionMode::TimeAttack, "Time Attack"),
+                ] {
+                    if filter_chip(ui, p, label, self.drive_form.mode == mode).clicked() {
+                        self.drive_form.mode = mode;
+                    }
+                }
+            });
+            if self.drive_form.mode == SessionMode::Hotlap {
+                ui.add_space(Spacing::MD);
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing.x = Spacing::MD;
+                    ui.horizontal(|ui| {
+                        toggle_switch(ui, p, &mut self.drive_form.ghost_car);
+                        ui.label(
+                            RichText::new("Ghost car")
+                                .font(TypeScale::body())
+                                .color(p.text_primary),
+                        );
+                    });
+                    if self.drive_form.ghost_car {
+                        ui.horizontal(|ui| {
+                            toggle_switch(ui, p, &mut self.drive_form.ghost_record);
+                            ui.label(
+                                RichText::new("Record ghost")
+                                    .font(TypeScale::body())
+                                    .color(p.text_secondary),
+                            );
+                        });
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                RichText::new(format!(
+                                    "Advantage {:+.2} s",
+                                    self.drive_form.ghost_advantage_s
+                                ))
+                                .font(TypeScale::caption())
+                                .color(p.text_secondary),
+                            );
+                            ui.add(
+                                egui::Slider::new(
+                                    &mut self.drive_form.ghost_advantage_s,
+                                    -5.0..=5.0,
+                                )
+                                .step_by(0.05)
+                                .show_value(false),
+                            );
+                        });
+                    }
+                });
+            }
             if self.drive_form.mode.has_opponents() {
                 let max = max_opponents(track, self.drive_form.layout_id.as_deref());
                 self.drive_form.opponents = self.drive_form.opponents.min(max);
@@ -77,6 +137,28 @@ impl ScrutineerUi {
         let mut changed = false;
         card(ui, p, "Realism & Assists", |ui| {
             let a = &mut self.ac_settings.assists;
+            let matched = a.matching_preset();
+
+            // CM-style preset selector: Gamer · Intermediate · Factory · Pro (or Custom badge)
+            ui.horizontal_wrapped(|ui| {
+                ui.label(
+                    RichText::new("Preset")
+                        .font(FontId::new(TypeScale::CAPTION, semibold_family()))
+                        .color(p.text_muted),
+                );
+                ui.add_space(4.0);
+                for preset in scrutineer_launch::AssistsPreset::ALL {
+                    if filter_chip(ui, p, preset.label(), matched == Some(preset)).clicked() {
+                        *a = preset.config();
+                        changed = true;
+                    }
+                }
+                if matched.is_none() {
+                    status_badge(ui, p, StatusKind::Info, "Custom");
+                }
+            });
+            ui.add_space(Spacing::MD);
+
             ui.horizontal_wrapped(|ui| {
                 field_label(ui, p, "Traction Control");
                 for (v, lbl) in [(0u8, "Off"), (1, "Factory"), (2, "On")] {
@@ -108,8 +190,18 @@ impl ScrutineerUi {
                     a.penalties = !a.penalties;
                     changed = true;
                 }
+                ui.add_space(Spacing::MD);
+                ui.horizontal(|ui| {
+                    toggle_switch(ui, p, &mut self.drive_form.extended_physics);
+                    ui.label(
+                        RichText::new("Use extended physics")
+                            .font(TypeScale::body())
+                            .color(p.text_primary),
+                    )
+                    .on_hover_text("Enable Custom Shaders Patch extended car & rain physics");
+                });
             });
-            ui.add_space(Spacing::SM);
+            ui.add_space(Spacing::MD);
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing.x = Spacing::LG;
                 ui.horizontal(|ui| {
@@ -158,6 +250,32 @@ impl ScrutineerUi {
                     {
                         changed = true;
                     }
+                });
+            });
+            ui.add_space(Spacing::SM);
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing.x = Spacing::LG;
+                ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new(format!("Ballast {} kg", self.drive_form.ballast_kg))
+                            .font(TypeScale::caption())
+                            .color(p.text_secondary),
+                    );
+                    ui.add(
+                        egui::Slider::new(&mut self.drive_form.ballast_kg, 0..=200)
+                            .show_value(false),
+                    );
+                });
+                ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new(format!("Restrictor {}%", self.drive_form.restrictor_pct))
+                            .font(TypeScale::caption())
+                            .color(p.text_secondary),
+                    );
+                    ui.add(
+                        egui::Slider::new(&mut self.drive_form.restrictor_pct, 0..=100)
+                            .show_value(false),
+                    );
                 });
             });
         });
