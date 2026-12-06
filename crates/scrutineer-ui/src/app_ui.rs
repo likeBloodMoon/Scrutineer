@@ -186,10 +186,12 @@ pub enum UiAction {
     SaveFfb(AcFfbSettings),
     /// Save Assetto Corsa `assists.ini` losslessly.
     SaveAssists(AssistsConfig),
-    /// Toggle a CSP extension module (`cfg/extension/<file>`).
-    SaveCspModule {
+    /// Update a single CSP extension setting (`cfg/extension/<file>` `[section] key=value`).
+    SaveCspSetting {
         file: String,
-        enabled: bool,
+        section: String,
+        key: String,
+        value: String,
     },
     /// Delete a replay file from `Documents/Assetto Corsa/replay`.
     DeleteReplay(PathBuf),
@@ -361,6 +363,7 @@ pub struct ScrutineerUi {
     mods_ui: mods::ModsUiState,
     online_ui: online::OnlineUiState,
     pub(crate) settings_tab: settings::SettingsTab,
+    settings_ui: settings::SettingsUiState,
     pub(crate) ac_settings: AcGameSettings,
     ac_settings_seeded: bool,
 
@@ -442,6 +445,7 @@ impl ScrutineerUi {
             mods_ui: mods::ModsUiState::default(),
             online_ui: online::OnlineUiState::default(),
             settings_tab: settings::SettingsTab::General,
+            settings_ui: settings::SettingsUiState::default(),
             ac_settings: AcGameSettings::default(),
             ac_settings_seeded: false,
             selected_car: None,

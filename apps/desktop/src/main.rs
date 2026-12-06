@@ -963,16 +963,36 @@ impl DesktopApp {
                         self.ac_settings.assists = assists;
                     }
                 }
-                UiAction::SaveCspModule { file, enabled } => {
+                UiAction::SaveCspSetting {
+                    file,
+                    section,
+                    key,
+                    value,
+                } => {
                     if let Some(docs) = self.docs_dir.as_deref()
-                        && scrutineer_launch::save_csp_module(docs, &file, enabled).is_ok()
+                        && scrutineer_launch::save_csp_setting(docs, &file, &section, &key, &value)
+                            .is_ok()
                         && let Some(m) = self
                             .ac_settings
                             .csp_modules
                             .iter_mut()
                             .find(|m| m.file == file)
                     {
-                        m.enabled = enabled;
+                        if section.eq_ignore_ascii_case("BASIC")
+                            && key.eq_ignore_ascii_case("ENABLED")
+                        {
+                            m.enabled = value == "1";
+                        } else {
+                            for sec in &mut m.sections {
+                                if sec.id.eq_ignore_ascii_case(&section) {
+                                    for item in &mut sec.items {
+                                        if item.key.eq_ignore_ascii_case(&key) {
+                                            item.value = value.clone();
+                                        }
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
                 UiAction::DeleteReplay(path) => {

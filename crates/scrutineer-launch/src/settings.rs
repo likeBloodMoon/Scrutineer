@@ -4,11 +4,14 @@
 //! Every write preserves comments, blank lines, section ordering, and unknown keys so we never
 //! wipe a player's existing AC or CSP configuration.
 
+use std::collections::HashMap;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
+
+use crate::csp_config::{CspModuleSchema, load_csp_modules};
 
 /// Driving assists & realism settings (`Documents/Assetto Corsa/cfg/assists.ini`).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -109,15 +112,6 @@ impl Default for AcFfbSettings {
     }
 }
 
-/// One toggleable Custom Shaders Patch extension module (`extension/config/<file>.ini`).
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct CspModule {
-    pub file: &'static str,
-    pub name: &'static str,
-    pub summary: &'static str,
-    pub enabled: bool,
-}
-
 /// Complete snapshot of readable/editable AC + CSP settings.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct AcGameSettings {
@@ -126,52 +120,15 @@ pub struct AcGameSettings {
     pub assists: AssistsConfig,
     pub pp_filters: Vec<String>,
     pub csp_version: Option<String>,
-    pub csp_modules: Vec<CspModule>,
+    pub csp_modules: Vec<CspModuleSchema>,
 }
-
-const CSP_MODULES: [(&str, &str, &str); 7] = [
-    (
-        "weather_fx.ini",
-        "Weather FX",
-        "Dynamic sky, 24-hour day/night cycle, Pure & Sol controllers",
-    ),
-    (
-        "rain_fx.ini",
-        "Rain FX",
-        "Wet tracks, puddles, wipers, and windscreen droplets",
-    ),
-    (
-        "neck.ini",
-        "Neck FX",
-        "Dynamic cockpit camera look-to-apex and G-force movement",
-    ),
-    (
-        "extra_fx.ini",
-        "Extra FX",
-        "Local reflections, ambient occlusion, and temporal anti-aliasing",
-    ),
-    (
-        "graphic_adjustments.ini",
-        "Graphics Adjustments",
-        "Sharpness, LOD tweaks, FSR/NIS upscaling, and shadow bias",
-    ),
-    (
-        "ffb_tweaks.ini",
-        "FFB Tweaks",
-        "Gyroscopic force feedback and MacPherson strut corrections",
-    ),
-    (
-        "smart_mirrors.ini",
-        "Smart Mirrors",
-        "Real-view mirrors showing your own car body and accurate FOV",
-    ),
-];
 
 /// Read all AC + CSP settings from `install_dir` and `docs_dir`.
 pub fn load_game_settings(install_dir: &Path, docs_dir: Option<&Path>) -> AcGameSettings {
     let mut out = AcGameSettings {
         pp_filters: list_pp_filters(install_dir),
         csp_version: detect_csp_version(install_dir),
+        csp_modules: load_csp_modules(install_dir, docs_dir),
         ..Default::default()
     };
 
@@ -272,27 +229,6 @@ pub fn load_game_settings(install_dir: &Path, docs_dir: Option<&Path>) -> AcGame
             }
             if let Some(n) = ini_get(&raw, "ASSISTS", "TYRE_WEAR").and_then(|s| s.parse().ok()) {
                 a.tyre_wear_rate = n;
-            }
-        }
-
-        // CSP module toggles live in `Documents/Assetto Corsa/cfg/extension/<file>.ini`
-        // (with defaults in `<install>/extension/config/<file>.ini`).
-        let user_ext = cfg.join("extension");
-        let base_ext = install_dir.join("extension").join("config");
-        if base_ext.is_dir() {
-            for (file, name, summary) in CSP_MODULES {
-                let user_val = fs::read_to_string(user_ext.join(file))
-                    .ok()
-                    .and_then(|r| ini_get(&r, "BASIC", "ENABLED").map(|s| s == "1"));
-                let base_val = fs::read_to_string(base_ext.join(file))
-                    .ok()
-                    .and_then(|r| ini_get(&r, "BASIC", "ENABLED").map(|s| s == "1"));
-                out.csp_modules.push(CspModule {
-                    file,
-                    name,
-                    summary,
-                    enabled: user_val.or(base_val).unwrap_or(false),
-                });
             }
         }
     }
@@ -406,6 +342,28 @@ fn detect_csp_version(install_dir: &Path) -> Option<String> {
     let ver = ini_get(&raw, "VERSION", "SHADERS_PATCH")
         .or_else(|| ini_get(&raw, "VERSION", "SHADERS_PATCH_BUILD"))?;
     Some(ver.to_string())
+}
+
+pub(crate) fn parse_ini(raw: &str) -> HashMap<String, HashMap<String, String>> {
+    let mut out: HashMap<String, HashMap<String, String>> = HashMap::new();
+    let mut cur = String::new();
+    for line in raw.lines() {
+        let t = line.trim().trim_start_matches('\u{feff}');
+        if t.is_empty() || t.starts_with(';') || t.starts_with('#') {
+            continue;
+        }
+        if let Some(s) = t.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
+            cur = s.trim().to_ascii_uppercase();
+        } else if !cur.is_empty()
+            && let Some((k, v)) = t.split_once('=')
+        {
+            let val = v.split(';').next().unwrap_or(v).trim().to_string();
+            out.entry(cur.clone())
+                .or_default()
+                .insert(k.trim().to_ascii_uppercase(), val);
+        }
+    }
+    out
 }
 
 fn ini_get<'a>(raw: &'a str, section: &str, key: &str) -> Option<&'a str> {

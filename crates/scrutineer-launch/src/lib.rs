@@ -14,14 +14,18 @@ use std::time::SystemTime;
 use serde::{Deserialize, Serialize};
 
 pub mod conditions;
+pub mod csp_config;
 pub mod settings;
 pub use conditions::{
     GameFeatures, WEATHER_KINDS, WeatherGroup, WeatherKind, WeatherPreset, detect_features,
     list_weather_presets, preset_for_type, road_temperature, weather_kind,
 };
+pub use csp_config::{
+    CspControl, CspItem, CspModuleSchema, CspSection, load_csp_modules, save_csp_setting,
+};
 pub use settings::{
-    AcFfbSettings, AcGameSettings, AcVideoAudio, AssistsConfig, CspModule, load_game_settings,
-    save_assists, save_csp_module, save_ffb, save_video_audio,
+    AcFfbSettings, AcGameSettings, AcVideoAudio, AssistsConfig, load_game_settings, save_assists,
+    save_csp_module, save_ffb, save_video_audio,
 };
 
 /// Assetto Corsa's Steam app ID, passed to `acs.exe` so the Steam API initialises

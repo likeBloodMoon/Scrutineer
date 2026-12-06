@@ -1,5 +1,7 @@
 //! Settings cockpit: General · Video & Audio · Controls & FFB · CSP Modules.
 
+use scrutineer_launch::{CspControl, CspModuleSchema};
+
 use super::*;
 
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
@@ -9,6 +11,12 @@ pub enum SettingsTab {
     VideoAudio,
     ControlsFfb,
     CspModules,
+}
+
+#[derive(Default)]
+pub(super) struct SettingsUiState {
+    pub csp_search: String,
+    pub csp_selected_file: Option<String>,
 }
 
 impl ScrutineerUi {
@@ -34,26 +42,37 @@ impl ScrutineerUi {
                 (SettingsTab::General, "General"),
                 (SettingsTab::VideoAudio, "Video & Audio"),
                 (SettingsTab::ControlsFfb, "Controls & FFB"),
-                (SettingsTab::CspModules, "CSP Modules"),
+                (SettingsTab::CspModules, "Custom Shaders Patch"),
             ] {
                 if filter_chip(ui, p, label, self.settings_tab == tab).clicked() {
                     self.settings_tab = tab;
                 }
             }
+            if self.settings_tab == SettingsTab::CspModules
+                && let Some(ver) = &self.ac_settings.csp_version
+            {
+                ui.add_space(Spacing::SM);
+                status_badge(ui, p, StatusKind::Success, &format!("CSP {ver}"));
+            }
         });
         ui.add_space(Spacing::MD);
+
+        if self.settings_tab == SettingsTab::CspModules {
+            self.show_settings_csp(ui, p, snap, actions);
+            return;
+        }
 
         ScrollArea::vertical()
             .auto_shrink([false; 2])
             .show(ui, |ui| {
-                ui.set_max_width(760.0);
+                ui.set_max_width(780.0);
                 match self.settings_tab {
                     SettingsTab::General => self.show_settings_general(ui, ctx, p, snap, actions),
                     SettingsTab::VideoAudio => self.show_settings_video_audio(ui, p, snap, actions),
                     SettingsTab::ControlsFfb => {
                         self.show_settings_controls_ffb(ui, p, snap, actions)
                     }
-                    SettingsTab::CspModules => self.show_settings_csp(ui, p, snap, actions),
+                    SettingsTab::CspModules => unreachable!(),
                 }
             });
     }
@@ -381,77 +400,628 @@ impl ScrutineerUi {
                 ui,
                 p,
                 "Custom Shaders Patch not detected",
-                "Install CSP into your Assetto Corsa folder to manage Weather FX, Rain FX, Neck FX, and Extra FX here.",
+                "Install CSP into your Assetto Corsa folder to configure Weather FX, Rain FX, Extra FX, Graphics Adjustments, Neck FX, and all CSP extensions here.",
                 None,
             );
             return;
         }
 
-        if let Some(ver) = &self.ac_settings.csp_version {
-            ui.horizontal(|ui| {
-                ui.label(
-                    RichText::new(format!("Custom Shaders Patch {ver}"))
-                        .font(FontId::new(TypeScale::SUBHEAD, semibold_family()))
-                        .color(p.text_primary),
-                );
-                status_badge(ui, p, StatusKind::Success, "Installed");
-            });
-            ui.add_space(Spacing::MD);
+        // Ensure a valid module is selected (default to Weather FX or first module).
+        if self
+            .settings_ui
+            .csp_selected_file
+            .as_deref()
+            .is_none_or(|f| !self.ac_settings.csp_modules.iter().any(|m| m.file == f))
+        {
+            self.settings_ui.csp_selected_file = self
+                .ac_settings
+                .csp_modules
+                .iter()
+                .find(|m| m.file == "weather_fx.ini")
+                .or_else(|| self.ac_settings.csp_modules.first())
+                .map(|m| m.file.clone());
         }
 
-        for m in &mut self.ac_settings.csp_modules {
+        let query = self.settings_ui.csp_search.trim().to_ascii_lowercase();
+        let avail = ui.available_size();
+        let left_w = 272.0f32.min((avail.x * 0.30).max(220.0));
+        let gap = Spacing::MD;
+        let right_w = (avail.x - left_w - gap).max(320.0);
+
+        ui.horizontal_top(|ui| {
+            ui.spacing_mut().item_spacing.x = gap;
+
+            // Left pane: searchable, category-grouped CSP module list
             egui::Frame::NONE
                 .fill(p.bg_surface)
-                .stroke(Stroke::new(
-                    1.0,
-                    if m.enabled {
-                        p.border_strong
-                    } else {
-                        p.border_subtle
-                    },
-                ))
+                .stroke(Stroke::new(1.0, p.border_subtle))
                 .corner_radius(CornerRadius::same(Radius::LG))
-                .inner_margin(Margin::symmetric(Spacing::MD as i8, Spacing::SM as i8))
+                .inner_margin(Margin::same(10))
                 .show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        ui.vertical(|ui| {
-                            ui.horizontal(|ui| {
-                                ui.label(
-                                    RichText::new(m.name)
-                                        .font(FontId::new(TypeScale::BODY, semibold_family()))
-                                        .color(p.text_primary),
-                                );
-                                if m.enabled {
-                                    status_badge(ui, p, StatusKind::Success, "Active");
-                                } else {
-                                    status_badge(ui, p, StatusKind::Info, "Off");
+                    ui.set_width(left_w - 20.0);
+                    ui.set_min_height((avail.y - 20.0).max(200.0));
+                    ui.set_max_height((avail.y - 20.0).max(200.0));
+
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.settings_ui.csp_search)
+                            .desired_width(f32::INFINITY)
+                            .hint_text("Search modules & settings…"),
+                    );
+                    ui.add_space(6.0);
+
+                    let total = self.ac_settings.csp_modules.len();
+                    let active_n = self
+                        .ac_settings
+                        .csp_modules
+                        .iter()
+                        .filter(|m| m.enabled)
+                        .count();
+                    ui.label(
+                        RichText::new(format!("{total} modules · {active_n} active"))
+                            .font(TypeScale::caption())
+                            .color(p.text_muted),
+                    );
+                    ui.add_space(Spacing::SM);
+
+                    ScrollArea::vertical()
+                        .id_salt("csp_module_list")
+                        .auto_shrink([false; 2])
+                        .show(ui, |ui| {
+                            let mut last_cat = String::new();
+                            let mut any_shown = false;
+                            for m in &self.ac_settings.csp_modules {
+                                if !query.is_empty() && !module_matches(m, &query) {
+                                    continue;
                                 }
-                            });
-                            ui.label(
-                                RichText::new(m.summary)
-                                    .font(TypeScale::caption())
-                                    .color(p.text_secondary),
-                            );
-                        });
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            let label = if m.enabled { "Disable" } else { "Enable" };
-                            let variant = if m.enabled {
-                                ButtonVariant::Secondary
-                            } else {
-                                ButtonVariant::Primary
-                            };
-                            if button(ui, p, variant, label, true, false).clicked() {
-                                m.enabled = !m.enabled;
-                                actions.push(UiAction::SaveCspModule {
-                                    file: m.file.to_string(),
-                                    enabled: m.enabled,
-                                });
+                                any_shown = true;
+                                if m.category != last_cat {
+                                    if !last_cat.is_empty() {
+                                        ui.add_space(Spacing::SM);
+                                    }
+                                    last_cat = m.category.clone();
+                                    ui.label(
+                                        RichText::new(m.category.to_ascii_uppercase())
+                                            .font(FontId::new(10.5, semibold_family()))
+                                            .color(p.text_muted),
+                                    );
+                                    ui.add_space(3.0);
+                                }
+
+                                let selected = self.settings_ui.csp_selected_file.as_deref()
+                                    == Some(m.file.as_str());
+                                let mod_count = m.modified_count();
+                                let row_h = if m.short_description.is_empty() {
+                                    32.0
+                                } else {
+                                    44.0
+                                };
+                                let (rect, resp) = ui.allocate_exact_size(
+                                    Vec2::new(ui.available_width(), row_h),
+                                    Sense::click(),
+                                );
+                                let bg = if selected {
+                                    p.accent_subtle
+                                } else if resp.hovered() {
+                                    p.bg_elevated
+                                } else {
+                                    Color32::TRANSPARENT
+                                };
+                                ui.painter()
+                                    .rect_filled(rect, CornerRadius::same(Radius::MD), bg);
+                                if selected {
+                                    ui.painter().rect_stroke(
+                                        rect,
+                                        CornerRadius::same(Radius::MD),
+                                        Stroke::new(1.0, p.focus_ring),
+                                        StrokeKind::Inside,
+                                    );
+                                }
+
+                                // Status dot
+                                let dot_pos = Pos2::new(rect.left() + 12.0, rect.center().y);
+                                if m.enabled {
+                                    ui.painter().circle_filled(dot_pos, 3.5, p.status_success);
+                                } else {
+                                    ui.painter().circle_stroke(
+                                        dot_pos,
+                                        3.5,
+                                        Stroke::new(1.2, p.text_muted),
+                                    );
+                                }
+
+                                let badge_w = if mod_count > 0 { 26.0 } else { 0.0 };
+                                let text_rect = Rect::from_min_max(
+                                    Pos2::new(rect.left() + 24.0, rect.top() + 5.0),
+                                    Pos2::new(rect.right() - 8.0 - badge_w, rect.bottom() - 4.0),
+                                );
+                                let mut tui = ui.new_child(
+                                    egui::UiBuilder::new()
+                                        .max_rect(text_rect)
+                                        .layout(Layout::top_down(Align::LEFT)),
+                                );
+                                tui.set_clip_rect(text_rect);
+                                tui.spacing_mut().item_spacing.y = 1.0;
+                                tui.add(
+                                    egui::Label::new(
+                                        RichText::new(&m.name)
+                                            .font(FontId::new(
+                                                TypeScale::BODY,
+                                                if selected {
+                                                    semibold_family()
+                                                } else {
+                                                    egui::FontFamily::Proportional
+                                                },
+                                            ))
+                                            .color(if m.enabled || selected {
+                                                p.text_primary
+                                            } else {
+                                                p.text_secondary
+                                            }),
+                                    )
+                                    .truncate(),
+                                );
+                                if !m.short_description.is_empty() {
+                                    tui.add(
+                                        egui::Label::new(
+                                            RichText::new(&m.short_description)
+                                                .font(TypeScale::caption())
+                                                .color(p.text_muted),
+                                        )
+                                        .truncate(),
+                                    );
+                                }
+
+                                if mod_count > 0 {
+                                    let bpos = Pos2::new(rect.right() - 16.0, rect.center().y);
+                                    ui.painter().circle_filled(bpos, 9.0, p.accent_subtle);
+                                    ui.painter().text(
+                                        bpos,
+                                        Align2::CENTER_CENTER,
+                                        mod_count.to_string(),
+                                        FontId::new(10.0, semibold_family()),
+                                        p.accent_text,
+                                    );
+                                }
+
+                                if resp.clicked() {
+                                    self.settings_ui.csp_selected_file = Some(m.file.clone());
+                                }
+                                ui.add_space(2.0);
+                            }
+                            if !any_shown {
+                                ui.label(
+                                    RichText::new("No matching CSP modules")
+                                        .font(TypeScale::caption())
+                                        .color(p.text_muted),
+                                );
                             }
                         });
-                    });
                 });
-            ui.add_space(Spacing::XS);
-        }
+
+            // Right pane: full inspector & editor for the selected CSP module
+            ui.vertical(|ui| {
+                ui.set_width(right_w);
+                ui.set_min_height(avail.y);
+
+                let Some(sel_file) = self.settings_ui.csp_selected_file.clone() else {
+                    return;
+                };
+                let Some(m) = self
+                    .ac_settings
+                    .csp_modules
+                    .iter_mut()
+                    .find(|m| m.file == sel_file)
+                else {
+                    return;
+                };
+
+                ScrollArea::vertical()
+                    .id_salt(("csp_module_editor", &sel_file))
+                    .auto_shrink([false; 2])
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+
+                        // Module header card
+                        egui::Frame::NONE
+                            .fill(p.bg_surface)
+                            .stroke(Stroke::new(
+                                1.0,
+                                if m.enabled {
+                                    p.border_strong
+                                } else {
+                                    p.border_subtle
+                                },
+                            ))
+                            .corner_radius(CornerRadius::same(Radius::LG))
+                            .inner_margin(Margin::same(Spacing::LG as i8))
+                            .show(ui, |ui| {
+                                ui.set_width(ui.available_width());
+                                ui.horizontal(|ui| {
+                                    ui.vertical(|ui| {
+                                        ui.horizontal_wrapped(|ui| {
+                                            ui.label(
+                                                RichText::new(&m.name)
+                                                    .font(FontId::new(
+                                                        TypeScale::TITLE,
+                                                        semibold_family(),
+                                                    ))
+                                                    .color(p.text_primary),
+                                            );
+                                            if m.has_enabled_toggle {
+                                                if m.enabled {
+                                                    status_badge(
+                                                        ui,
+                                                        p,
+                                                        StatusKind::Success,
+                                                        "Active",
+                                                    );
+                                                } else {
+                                                    status_badge(ui, p, StatusKind::Info, "Off");
+                                                }
+                                            }
+                                        });
+                                        ui.label(
+                                            RichText::new(format!("{} · {}", m.category, m.file))
+                                                .font(TypeScale::mono_caption())
+                                                .color(p.text_muted),
+                                        );
+                                    });
+                                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                        if m.has_enabled_toggle {
+                                            let label =
+                                                if m.enabled { "Disable" } else { "Enable" };
+                                            let variant = if m.enabled {
+                                                ButtonVariant::Secondary
+                                            } else {
+                                                ButtonVariant::Primary
+                                            };
+                                            if button(ui, p, variant, label, true, false).clicked()
+                                            {
+                                                m.enabled = !m.enabled;
+                                                actions.push(UiAction::SaveCspSetting {
+                                                    file: m.file.clone(),
+                                                    section: "BASIC".into(),
+                                                    key: "ENABLED".into(),
+                                                    value: if m.enabled { "1" } else { "0" }.into(),
+                                                });
+                                            }
+                                        }
+                                        if m.modified_count() > 0
+                                            && button(
+                                                ui,
+                                                p,
+                                                ButtonVariant::Subtle,
+                                                "Reset defaults",
+                                                true,
+                                                false,
+                                            )
+                                            .clicked()
+                                        {
+                                            if m.has_enabled_toggle
+                                                && m.enabled != m.default_enabled
+                                            {
+                                                m.enabled = m.default_enabled;
+                                                actions.push(UiAction::SaveCspSetting {
+                                                    file: m.file.clone(),
+                                                    section: "BASIC".into(),
+                                                    key: "ENABLED".into(),
+                                                    value: if m.enabled { "1" } else { "0" }.into(),
+                                                });
+                                            }
+                                            for sec in &mut m.sections {
+                                                for item in &mut sec.items {
+                                                    if item.is_modified() {
+                                                        item.value = item.default_value.clone();
+                                                        actions.push(UiAction::SaveCspSetting {
+                                                            file: m.file.clone(),
+                                                            section: item.section.clone(),
+                                                            key: item.key.clone(),
+                                                            value: item.value.clone(),
+                                                        });
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    });
+                                });
+
+                                if !m.description.is_empty() {
+                                    ui.add_space(Spacing::SM);
+                                    ui.label(
+                                        RichText::new(&m.description)
+                                            .font(TypeScale::body())
+                                            .color(p.text_secondary),
+                                    );
+                                }
+                            });
+
+                        ui.add_space(Spacing::MD);
+
+                        if m.sections.is_empty() {
+                            callout(
+                                ui,
+                                p,
+                                StatusKind::Info,
+                                "No configurable parameters",
+                                "This CSP extension only has an Active / Off switch.",
+                            );
+                            return;
+                        }
+
+                        let file_name = m.file.clone();
+                        for sec in &mut m.sections {
+                            // Snapshot sibling values for `visible_when` checks.
+                            let sibling_vals: HashMap<String, String> = sec
+                                .items
+                                .iter()
+                                .map(|it| (it.key.clone(), it.value.trim().to_string()))
+                                .collect();
+
+                            // If search query is set and doesn't match the module title, filter items.
+                            let filter_items = !query.is_empty()
+                                && !m.name.to_ascii_lowercase().contains(&query)
+                                && !m.category.to_ascii_lowercase().contains(&query)
+                                && !sec.title.to_ascii_lowercase().contains(&query);
+
+                            let has_visible = sec.items.iter().any(|it| {
+                                item_visible(it, &sibling_vals)
+                                    && (!filter_items || item_matches(it, &query))
+                            });
+                            if !has_visible {
+                                continue;
+                            }
+
+                            settings_card(ui, p, &sec.title, |ui| {
+                                for item in &mut sec.items {
+                                    if !item_visible(item, &sibling_vals) {
+                                        continue;
+                                    }
+                                    if filter_items && !item_matches(item, &query) {
+                                        continue;
+                                    }
+
+                                    let mut changed = false;
+                                    ui.horizontal(|ui| {
+                                        // Modified indicator dot
+                                        let (dot_r, _) = ui.allocate_exact_size(
+                                            Vec2::new(8.0, 22.0),
+                                            Sense::hover(),
+                                        );
+                                        if item.is_modified() {
+                                            ui.painter().circle_filled(
+                                                dot_r.center(),
+                                                3.0,
+                                                p.accent_text,
+                                            );
+                                        }
+
+                                        match &item.control {
+                                            CspControl::Bool => {
+                                                let mut val = item.as_bool();
+                                                let resp = ui.checkbox(&mut val, &item.label);
+                                                if !item.tooltip.is_empty() {
+                                                    resp.on_hover_text(&item.tooltip);
+                                                }
+                                                if val != item.as_bool() {
+                                                    item.value = if val { "1" } else { "0" }.into();
+                                                    changed = true;
+                                                }
+                                            }
+                                            CspControl::Range {
+                                                min,
+                                                max,
+                                                is_percent,
+                                                unit,
+                                                step,
+                                            } => {
+                                                let lbl_resp = ui
+                                                    .allocate_ui_with_layout(
+                                                        Vec2::new(210.0, 22.0),
+                                                        Layout::left_to_right(Align::Center),
+                                                        |ui| {
+                                                            ui.add(
+                                                                egui::Label::new(
+                                                                    RichText::new(&item.label)
+                                                                        .font(TypeScale::body())
+                                                                        .color(p.text_secondary),
+                                                                )
+                                                                .truncate(),
+                                                            )
+                                                        },
+                                                    )
+                                                    .inner;
+                                                if !item.tooltip.is_empty() {
+                                                    lbl_resp.on_hover_text(&item.tooltip);
+                                                }
+                                                let mut v = item.as_f32().clamp(*min, *max);
+                                                let pct = *is_percent;
+                                                let unit_s = unit.clone();
+                                                let mut slider =
+                                                    egui::Slider::new(&mut v, *min..=*max)
+                                                        .custom_formatter(move |n, _| {
+                                                            if pct {
+                                                                format!("{:.0}%", n * 100.0)
+                                                            } else if !unit_s.is_empty() {
+                                                                format!("{n:.2} {unit_s}")
+                                                            } else if (n - n.round()).abs() < 0.005
+                                                            {
+                                                                format!("{:.0}", n)
+                                                            } else {
+                                                                format!("{n:.2}")
+                                                            }
+                                                        });
+                                                if let Some(st) = step {
+                                                    slider = slider.step_by(*st as f64);
+                                                }
+                                                if ui.add(slider).changed() {
+                                                    item.value = format_csp_float(v);
+                                                    changed = true;
+                                                }
+                                            }
+                                            CspControl::Enum(opts) => {
+                                                let lbl_resp = ui
+                                                    .allocate_ui_with_layout(
+                                                        Vec2::new(210.0, 22.0),
+                                                        Layout::left_to_right(Align::Center),
+                                                        |ui| {
+                                                            ui.add(
+                                                                egui::Label::new(
+                                                                    RichText::new(&item.label)
+                                                                        .font(TypeScale::body())
+                                                                        .color(p.text_secondary),
+                                                                )
+                                                                .truncate(),
+                                                            )
+                                                        },
+                                                    )
+                                                    .inner;
+                                                if !item.tooltip.is_empty() {
+                                                    lbl_resp.on_hover_text(&item.tooltip);
+                                                }
+                                                let cur_lbl = opts
+                                                    .iter()
+                                                    .find(|(v, _)| v == item.value.trim())
+                                                    .map(|(_, l)| l.as_str())
+                                                    .unwrap_or(item.value.as_str());
+                                                egui::ComboBox::from_id_salt((
+                                                    "csp_enum",
+                                                    &file_name,
+                                                    &item.section,
+                                                    &item.key,
+                                                ))
+                                                .width(260.0)
+                                                .selected_text(cur_lbl)
+                                                .show_ui(ui, |ui| {
+                                                    for (val, lbl) in opts {
+                                                        if ui
+                                                            .selectable_label(
+                                                                item.value.trim() == val,
+                                                                lbl,
+                                                            )
+                                                            .clicked()
+                                                        {
+                                                            item.value = val.clone();
+                                                            changed = true;
+                                                        }
+                                                    }
+                                                });
+                                            }
+                                            CspControl::Text => {
+                                                let lbl_resp = ui
+                                                    .allocate_ui_with_layout(
+                                                        Vec2::new(210.0, 22.0),
+                                                        Layout::left_to_right(Align::Center),
+                                                        |ui| {
+                                                            ui.add(
+                                                                egui::Label::new(
+                                                                    RichText::new(&item.label)
+                                                                        .font(TypeScale::body())
+                                                                        .color(p.text_secondary),
+                                                                )
+                                                                .truncate(),
+                                                            )
+                                                        },
+                                                    )
+                                                    .inner;
+                                                if !item.tooltip.is_empty() {
+                                                    lbl_resp.on_hover_text(&item.tooltip);
+                                                }
+                                                if ui
+                                                    .add(
+                                                        egui::TextEdit::singleline(&mut item.value)
+                                                            .desired_width(220.0),
+                                                    )
+                                                    .changed()
+                                                {
+                                                    changed = true;
+                                                }
+                                            }
+                                        }
+
+                                        if item.is_modified() {
+                                            ui.with_layout(
+                                                Layout::right_to_left(Align::Center),
+                                                |ui| {
+                                                    if button(
+                                                        ui,
+                                                        p,
+                                                        ButtonVariant::Subtle,
+                                                        "Reset",
+                                                        true,
+                                                        false,
+                                                    )
+                                                    .clicked()
+                                                    {
+                                                        item.value = item.default_value.clone();
+                                                        changed = true;
+                                                    }
+                                                },
+                                            );
+                                        }
+                                    });
+
+                                    if changed {
+                                        actions.push(UiAction::SaveCspSetting {
+                                            file: file_name.clone(),
+                                            section: item.section.clone(),
+                                            key: item.key.clone(),
+                                            value: item.value.clone(),
+                                        });
+                                    }
+                                    ui.add_space(4.0);
+                                }
+
+                                if !sec.hint.is_empty() {
+                                    ui.add_space(Spacing::XS);
+                                    ui.label(
+                                        RichText::new(&sec.hint)
+                                            .font(TypeScale::caption())
+                                            .color(p.text_muted),
+                                    );
+                                }
+                            });
+                            ui.add_space(Spacing::MD);
+                        }
+                    });
+            });
+        });
+    }
+}
+
+fn module_matches(m: &CspModuleSchema, query: &str) -> bool {
+    m.name.to_ascii_lowercase().contains(query)
+        || m.category.to_ascii_lowercase().contains(query)
+        || m.short_description.to_ascii_lowercase().contains(query)
+        || m.file.to_ascii_lowercase().contains(query)
+        || m.sections.iter().any(|s| {
+            s.title.to_ascii_lowercase().contains(query)
+                || s.items.iter().any(|it| item_matches(it, query))
+        })
+}
+
+fn item_matches(item: &scrutineer_launch::CspItem, query: &str) -> bool {
+    item.label.to_ascii_lowercase().contains(query)
+        || item.key.to_ascii_lowercase().contains(query)
+        || item.tooltip.to_ascii_lowercase().contains(query)
+}
+
+fn item_visible(item: &scrutineer_launch::CspItem, siblings: &HashMap<String, String>) -> bool {
+    let Some((req_key, req_val)) = &item.visible_when else {
+        return true;
+    };
+    siblings
+        .get(req_key)
+        .map(|actual| actual == req_val)
+        .unwrap_or(true)
+}
+
+fn format_csp_float(v: f32) -> String {
+    let rounded = (v * 1000.0).round() / 1000.0;
+    if (rounded - rounded.round()).abs() < 1e-4 {
+        format!("{}", rounded.round() as i64)
+    } else {
+        let s = format!("{rounded:.3}");
+        s.trim_end_matches('0').trim_end_matches('.').to_string()
     }
 }
 
