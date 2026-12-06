@@ -229,6 +229,10 @@ struct World {
     install_dir: Option<PathBuf>,
     docs_dir: Option<PathBuf>,
     user: UserState,
+    ac_settings: scrutineer_launch::AcGameSettings,
+    online_servers: Vec<scrutineer_online::ServerInfo>,
+    replays: Vec<scrutineer_install::ReplayEntry>,
+    setups: Vec<scrutineer_install::SetupEntry>,
     scan_rx: Option<Receiver<ScanReport>>,
     elapsed: Option<Duration>,
     generation: u64,
@@ -245,15 +249,34 @@ impl World {
             };
             let _ = tx.send(report);
         });
+        let docs_dir = paths.documents_dir();
+        let ac_settings =
+            scrutineer_launch::load_game_settings(&paths.install_dir, docs_dir.as_deref());
+        let online_servers = state::online_cache_path()
+            .as_deref()
+            .and_then(scrutineer_online::load_cached_servers)
+            .unwrap_or_default();
+        let replays = docs_dir
+            .as_deref()
+            .map(scrutineer_install::list_replays)
+            .unwrap_or_default();
+        let setups = docs_dir
+            .as_deref()
+            .map(scrutineer_install::list_setups)
+            .unwrap_or_default();
         Self {
             cars: Vec::new(),
             tracks: Vec::new(),
             warnings: Vec::new(),
             weathers: scrutineer_launch::list_weather_presets(&paths.install_dir),
             features: scrutineer_launch::detect_features(&paths.install_dir),
-            docs_dir: paths.documents_dir(),
+            docs_dir,
             install_dir: Some(paths.install_dir),
             user: UserState::load(),
+            ac_settings,
+            online_servers,
+            replays,
+            setups,
             scan_rx: Some(rx),
             elapsed: None,
             generation: 0,
@@ -275,6 +298,10 @@ impl World {
                 recent_tracks: vec!["fx_ring".into()],
                 ..Default::default()
             },
+            ac_settings: Default::default(),
+            online_servers: Vec::new(),
+            replays: Vec::new(),
+            setups: Vec::new(),
             scan_rx: None,
             elapsed: Some(Duration::from_millis(12)),
             generation: 1,
@@ -619,8 +646,8 @@ impl eframe::App for ShotApp {
             installing: false,
             install_error: None,
             undo_toast: None,
-            online_generation: 0,
-            online_servers: &[],
+            online_generation: if w.online_servers.is_empty() { 0 } else { 1 },
+            online_servers: &w.online_servers,
             online_loading: false,
             online_notice: None,
             favorite_servers: &w.user.favorite_servers,
@@ -630,10 +657,10 @@ impl eframe::App for ShotApp {
             evo_mods_dir: None,
             evo_mods: &[],
             evo_error: None,
-            ac_settings: &Default::default(),
+            ac_settings: &w.ac_settings,
             mod_sizes: &std::collections::HashMap::new(),
-            replays: &[],
-            setups: &[],
+            replays: &w.replays,
+            setups: &w.setups,
         };
         // Actions (launch, favourites, …) are ignored: shots never touch the game or state.
         let _ = self

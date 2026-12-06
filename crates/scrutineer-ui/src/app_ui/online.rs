@@ -441,7 +441,7 @@ impl ScrutineerUi {
                             .max_rect(mid_rect)
                             .layout(Layout::top_down(Align::LEFT)),
                     );
-                    mid_ui.set_clip_rect(mid_rect);
+                    mid_ui.set_clip_rect(mid_rect.intersect(ui.clip_rect()));
                     mid_ui.add(
                         egui::Label::new(
                             RichText::new(&srv.name)
@@ -612,35 +612,37 @@ impl ScrutineerUi {
             hero_tex.as_ref(),
         );
 
-        // Smooth bottom dark gradient scrim so overlay text stays crisp over any track preview.
+        // Smooth bottom dark gradient scrim (only over an actual track photo so placeholders stay clean).
         let painter = ui.painter();
-        let scrim_steps = 8;
-        let scrim_top = hero_rect.top() + hero_rect.height() * 0.42;
-        let step_h = (hero_rect.bottom() - scrim_top) / scrim_steps as f32;
-        for i in 0..scrim_steps {
-            let t = (i + 1) as f32 / scrim_steps as f32;
-            let alpha = (t * t * 215.0) as u8;
-            let y0 = scrim_top + i as f32 * step_h;
-            let y1 = if i + 1 == scrim_steps {
-                hero_rect.bottom()
-            } else {
-                y0 + step_h + 0.5
-            };
-            let band = egui::Rect::from_min_max(
-                egui::Pos2::new(hero_rect.left(), y0),
-                egui::Pos2::new(hero_rect.right(), y1),
-            );
-            let cr = if i + 1 == scrim_steps {
-                CornerRadius {
-                    nw: 0,
-                    ne: 0,
-                    sw: Radius::LG,
-                    se: Radius::LG,
-                }
-            } else {
-                CornerRadius::ZERO
-            };
-            painter.rect_filled(band, cr, Color32::from_black_alpha(alpha));
+        if hero_tex.is_some() {
+            let scrim_steps = 24;
+            let scrim_top = hero_rect.top() + hero_rect.height() * 0.45;
+            let step_h = (hero_rect.bottom() - scrim_top) / scrim_steps as f32;
+            for i in 0..scrim_steps {
+                let t = (i + 1) as f32 / scrim_steps as f32;
+                let alpha = (t * t * 210.0) as u8;
+                let y0 = scrim_top + i as f32 * step_h;
+                let y1 = if i + 1 == scrim_steps {
+                    hero_rect.bottom()
+                } else {
+                    y0 + step_h + 0.5
+                };
+                let band = egui::Rect::from_min_max(
+                    egui::Pos2::new(hero_rect.left(), y0),
+                    egui::Pos2::new(hero_rect.right(), y1),
+                );
+                let cr = if i + 1 == scrim_steps {
+                    CornerRadius {
+                        nw: 0,
+                        ne: 0,
+                        sw: Radius::LG,
+                        se: Radius::LG,
+                    }
+                } else {
+                    CornerRadius::ZERO
+                };
+                painter.rect_filled(band, cr, Color32::from_black_alpha(alpha));
+            }
         }
 
         // Circuit outline silhouette in top-right corner of the hero.
@@ -1138,7 +1140,7 @@ impl ScrutineerUi {
                         .max_rect(text_rect)
                         .layout(Layout::top_down(Align::LEFT)),
                 );
-                text_ui.set_clip_rect(text_rect);
+                text_ui.set_clip_rect(text_rect.intersect(ui.clip_rect()));
                 text_ui.add(
                     egui::Label::new(
                         RichText::new(car_obj.map(|c| c.name.as_str()).unwrap_or(cid))

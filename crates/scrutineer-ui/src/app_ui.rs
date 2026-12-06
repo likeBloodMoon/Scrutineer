@@ -14,6 +14,7 @@ use scrutineer_content::{
 use crate::components::{
     ButtonVariant, StatusKind, button, callout, debug_hud, empty_state, error_state, filter_chip,
     paint_focus_ring, search_bar, sidebar_nav_item_with, skeleton_card, status_badge, status_bar,
+    toggle_switch,
 };
 use crate::copy::{txt, txtf};
 use crate::filters::{
@@ -785,7 +786,7 @@ impl ScrutineerUi {
             } else {
                 None
             };
-            let default_w = snap.detail_panel_width.unwrap_or(540.0).clamp(360.0, 720.0);
+            let default_w = snap.detail_panel_width.unwrap_or(460.0).clamp(360.0, 720.0);
             let panel_resp = egui::SidePanel::right("library_detail_panel")
                 .resizable(true)
                 .default_width(default_w)

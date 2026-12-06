@@ -586,6 +586,57 @@ pub fn debug_hud(
         });
 }
 
+/// Modern animated pill toggle switch (replaces raw checkboxes for settings & CSP toggles).
+pub fn toggle_switch(ui: &mut Ui, p: &Palette, on: &mut bool) -> Response {
+    let desired_size = Vec2::new(38.0, 20.0);
+    let (rect, mut resp) = ui.allocate_exact_size(desired_size, Sense::click());
+    if resp.clicked() {
+        *on = !*on;
+        resp.mark_changed();
+    }
+    if ui.is_rect_visible(rect) {
+        let t = ui.ctx().animate_bool_responsive(resp.id, *on);
+        let radius = rect.height() * 0.5;
+        let off_bg = p.bg_elevated;
+        let on_bg = p.accent_fill;
+        let lerp_u8 = |a: u8, b: u8| (a as f32 + (b as f32 - a as f32) * t).round() as u8;
+        let track_color = Color32::from_rgb(
+            lerp_u8(off_bg.r(), on_bg.r()),
+            lerp_u8(off_bg.g(), on_bg.g()),
+            lerp_u8(off_bg.b(), on_bg.b()),
+        );
+        let border_color = if resp.hovered() {
+            p.focus_ring
+        } else if *on {
+            p.accent_fill
+        } else {
+            p.border_control
+        };
+        let painter = ui.painter();
+        painter.rect_filled(rect, CornerRadius::same(radius as u8), track_color);
+        painter.rect_stroke(
+            rect,
+            CornerRadius::same(radius as u8),
+            Stroke::new(1.0, border_color),
+            StrokeKind::Inside,
+        );
+        let knob_r = radius - 3.0;
+        let x_min = rect.left() + radius;
+        let x_max = rect.right() - radius;
+        let knob_center = Pos2::new(x_min + (x_max - x_min) * t, rect.center().y);
+        let knob_color = if *on {
+            p.text_on_accent
+        } else {
+            p.text_secondary
+        };
+        painter.circle_filled(knob_center, knob_r, knob_color);
+        if resp.has_focus() {
+            paint_focus_ring(ui, p, rect, CornerRadius::same(radius as u8));
+        }
+    }
+    resp
+}
+
 fn truncate_chars(s: &str, max_chars: usize) -> String {
     if s.chars().count() <= max_chars {
         s.to_string()

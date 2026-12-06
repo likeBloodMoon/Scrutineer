@@ -72,7 +72,6 @@ struct InstalledModRow<'a> {
     name: &'a str,
     subtitle: String,
     preview: Option<&'a Path>,
-    dir: &'a Path,
     official: bool,
 }
 
@@ -629,18 +628,18 @@ impl ScrutineerUi {
             }
             if desired_key.sort == ModSort::Largest {
                 self.mods_ui.cached_rows.sort_unstable_by(|a, b| {
-                    let id_a = match a.0 {
-                        ModKind::Car => snap.cars[a.1].id.as_str(),
-                        ModKind::Track => snap.tracks[a.1].id.as_str(),
-                        _ => "",
+                    let key_a = match a.0 {
+                        ModKind::Car => format!("car:{}", snap.cars[a.1].id),
+                        ModKind::Track => format!("track:{}", snap.tracks[a.1].id),
+                        _ => String::new(),
                     };
-                    let id_b = match b.0 {
-                        ModKind::Car => snap.cars[b.1].id.as_str(),
-                        ModKind::Track => snap.tracks[b.1].id.as_str(),
-                        _ => "",
+                    let key_b = match b.0 {
+                        ModKind::Car => format!("car:{}", snap.cars[b.1].id),
+                        ModKind::Track => format!("track:{}", snap.tracks[b.1].id),
+                        _ => String::new(),
                     };
-                    let sa = snap.mod_sizes.get(id_a).copied().unwrap_or(0);
-                    let sb = snap.mod_sizes.get(id_b).copied().unwrap_or(0);
+                    let sa = snap.mod_sizes.get(&key_a).copied().unwrap_or(0);
+                    let sb = snap.mod_sizes.get(&key_b).copied().unwrap_or(0);
                     sb.cmp(&sa)
                 });
             }
@@ -697,7 +696,6 @@ impl ScrutineerUi {
                                 name: &c.name,
                                 subtitle: join_meta(&[&c.brand, &c.class, &skins_str]),
                                 preview: c.preview.as_deref(),
-                                dir: &c.dir,
                                 official: is_official_car(&c.id),
                             }
                         }
@@ -717,7 +715,6 @@ impl ScrutineerUi {
                                 name: &t.name,
                                 subtitle: join_meta(&[&t.country, &layouts_str]),
                                 preview: t.preview.as_deref(),
-                                dir: &t.dir,
                                 official: is_official_track(&t.id),
                             }
                         }
@@ -758,7 +755,7 @@ impl ScrutineerUi {
                     let inner = card_rect.shrink2(Vec2::new(Spacing::MD, Spacing::SM));
                     let thumb_h = inner.height().min(56.0);
                     let thumb_w = (thumb_h * 16.0 / 9.0).round();
-                    let actions_w = 186.0;
+                    let actions_w = 88.0;
                     let gap = Spacing::MD;
                     let mid_w = (inner.width() - thumb_w - actions_w - gap * 2.0).max(80.0);
 
@@ -793,8 +790,13 @@ impl ScrutineerUi {
                             .max_rect(mid_rect)
                             .layout(Layout::top_down(Align::LEFT)),
                     );
-                    mid_ui.set_clip_rect(mid_rect);
+                    mid_ui.set_clip_rect(mid_rect.intersect(ui.clip_rect()));
                     mid_ui.add_space(4.0);
+                    let size_key = match row.kind {
+                        ModKind::Car => format!("car:{}", row.id),
+                        ModKind::Track => format!("track:{}", row.id),
+                        _ => row.id.to_string(),
+                    };
                     mid_ui.horizontal(|ui| {
                         ui.add(
                             egui::Label::new(
@@ -805,7 +807,7 @@ impl ScrutineerUi {
                             .truncate(),
                         );
                         mod_kind_pill(ui, p, row.kind.label(), false);
-                        if let Some(&sz) = snap.mod_sizes.get(row.id)
+                        if let Some(&sz) = snap.mod_sizes.get(&size_key)
                             && sz > 0
                         {
                             mod_kind_pill(ui, p, &format_bytes(sz), true);
@@ -842,6 +844,7 @@ impl ScrutineerUi {
                             .max_rect(actions_rect)
                             .layout(Layout::right_to_left(Align::Center)),
                     );
+                    act_ui.set_clip_rect(actions_rect.intersect(ui.clip_rect()));
                     if button(
                         &mut act_ui,
                         p,
@@ -858,19 +861,6 @@ impl ScrutineerUi {
                             id: row.id.to_string(),
                             enabled: false,
                         });
-                    }
-                    if button(
-                        &mut act_ui,
-                        p,
-                        ButtonVariant::Subtle,
-                        "Open folder",
-                        true,
-                        false,
-                    )
-                    .clicked()
-                    {
-                        action_clicked = true;
-                        actions.push(UiAction::OpenFolder(row.dir.to_path_buf()));
                     }
 
                     if card_resp.clicked() && !action_clicked {

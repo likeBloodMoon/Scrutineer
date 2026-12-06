@@ -219,12 +219,14 @@ pub fn apply_theme(ctx: &egui::Context, mode: ThemeMode) {
     visuals.widgets.noninteractive.fg_stroke = Stroke::new(1.0, p.text_primary);
     visuals.widgets.noninteractive.corner_radius = CornerRadius::same(Radius::MD);
 
-    // Interactive controls (inputs, checkboxes, toggles) use border_control (>= 3:1 non-text AA).
-    visuals.widgets.inactive.bg_fill = p.bg_surface;
-    visuals.widgets.inactive.weak_bg_fill = p.bg_surface;
+    // Interactive controls (inputs, checkboxes, toggles, slider tracks) use bg_elevated so
+    // they stand out crisply inside bg_surface cards.
+    visuals.widgets.inactive.bg_fill = p.bg_elevated;
+    visuals.widgets.inactive.weak_bg_fill = p.bg_elevated;
     visuals.widgets.inactive.bg_stroke = Stroke::new(1.0, p.border_control);
     visuals.widgets.inactive.fg_stroke = Stroke::new(1.0, p.text_primary);
     visuals.widgets.inactive.corner_radius = CornerRadius::same(Radius::MD);
+    visuals.slider_trailing_fill = true;
 
     visuals.widgets.hovered.bg_fill = p.bg_elevated;
     visuals.widgets.hovered.weak_bg_fill = p.bg_elevated;
@@ -244,6 +246,8 @@ pub fn apply_theme(ctx: &egui::Context, mode: ThemeMode) {
         s.spacing.item_spacing = egui::vec2(Spacing::SM, Spacing::SM);
         s.spacing.button_padding = egui::vec2(Spacing::MD, 6.0);
         s.spacing.interact_size.y = 28.0;
+        s.spacing.slider_width = 200.0;
+        s.spacing.slider_rail_height = 6.0;
     });
 }
 
