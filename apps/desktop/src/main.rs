@@ -102,6 +102,7 @@ struct DesktopApp {
     tracks: Vec<Track>,
     warnings: Vec<String>,
     thumbs: ThumbCache,
+    thumb_accents: HashMap<PathBuf, egui::Color32>,
     ui: ScrutineerUi,
     /// Bumped when `cars`/`tracks` are replaced, so the UI re-resolves indices.
     data_generation: u64,
@@ -198,6 +199,7 @@ impl DesktopApp {
             tracks: Vec::new(),
             warnings: Vec::new(),
             thumbs: ThumbCache::with_disk_cache(ctx.clone(), thumb_cache_dir()),
+            thumb_accents: HashMap::new(),
             ui: ScrutineerUi::new(),
             data_generation: 0,
             state_generation: 0,
@@ -1136,7 +1138,9 @@ impl eframe::App for DesktopApp {
         self.poll_drive();
         self.poll_mod_job(ctx);
         self.poll_online();
-        self.thumbs.poll(ctx);
+        for (path, color) in self.thumbs.poll(ctx) {
+            self.thumb_accents.insert(path, color);
+        }
 
         // Compute per-mod disk sizes lazily in parallel only when the user opens Mods.
         if self.ui.section == scrutineer_ui::Section::Mods
@@ -1245,6 +1249,7 @@ impl eframe::App for DesktopApp {
             mod_sizes: &self.mod_sizes,
             replays: &self.replays,
             setups: &self.setups,
+            thumb_accents: &self.thumb_accents,
         };
 
         let actions = self

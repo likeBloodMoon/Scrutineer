@@ -181,6 +181,34 @@ impl ScrutineerUi {
             Pos2::new(full.right(), bar_rect.top() - Spacing::MD),
         );
 
+        // Subtle live ambient livery aurora behind the Drive hero stage (crossfades via spring physics)
+        let livery_path = car.and_then(|c| {
+            c.skins
+                .iter()
+                .find(|s| s.id == self.drive_form.skin_id)
+                .and_then(|s| s.preview.as_deref())
+                .or(c.preview.as_deref())
+        });
+        let aurora_color = livery_path
+            .and_then(|lp| snap.thumb_accents.get(lp).copied())
+            .unwrap_or(p.accent_fill);
+        let aurora_rect = Rect::from_min_max(
+            full.min,
+            Pos2::new(full.right(), (full.top() + 420.0).min(bar_rect.top())),
+        );
+        let peak_alpha = if self.theme_mode == crate::theme::ThemeMode::Dark {
+            0.16
+        } else {
+            0.09
+        };
+        motion::paint_ambient_aurora(
+            ui,
+            aurora_rect,
+            Id::new("drive_ambient_aurora"),
+            aurora_color,
+            peak_alpha,
+        );
+
         ui.scope_builder(UiBuilder::new().max_rect(body_rect), |ui| {
             ScrollArea::vertical()
                 .id_salt("drive_scroll")

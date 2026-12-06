@@ -97,12 +97,35 @@ pub fn show_dyno_chart(
         Pos2::new(plot.left() - 2.0, plot.top() - 4.0),
         Pos2::new(sweep_x + 2.0, plot.bottom() + 4.0),
     ));
+    let paint_area = |pts: &[Pos2], color: egui::Color32, top_alpha: u8| {
+        if pts.len() < 2 {
+            return;
+        }
+        let mut mesh = egui::Mesh::default();
+        let top_c =
+            egui::Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), top_alpha);
+        let bot_c = egui::Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), 0);
+        for (i, &pt) in pts.iter().enumerate() {
+            let base = Pos2::new(pt.x, plot.bottom());
+            let idx = (i * 2) as u32;
+            mesh.colored_vertex(pt, top_c);
+            mesh.colored_vertex(base, bot_c);
+            if i > 0 {
+                mesh.add_triangle(idx - 2, idx, idx - 1);
+                mesh.add_triangle(idx, idx + 1, idx - 1);
+            }
+        }
+        clipped.add(egui::Shape::mesh(mesh));
+    };
+
     if torque.len() >= 2 {
         let pts: Vec<Pos2> = torque.iter().map(|&(x, y)| to_screen(x, y)).collect();
+        paint_area(&pts, p.status_success, 34);
         clipped.add(egui::Shape::line(pts, Stroke::new(2.0, p.status_success)));
     }
     if power.len() >= 2 {
         let pts: Vec<Pos2> = power.iter().map(|&(x, y)| to_screen(x, y)).collect();
+        paint_area(&pts, p.accent_text, 48);
         clipped.add(egui::Shape::line(pts, Stroke::new(2.2, p.accent_text)));
     }
 

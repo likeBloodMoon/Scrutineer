@@ -33,6 +33,25 @@ impl ScrutineerUi {
                         status_badge(ui, p, StatusKind::Info, extra);
                     }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let open_t = motion::spring(
+                            ui.ctx(),
+                            Id::new("drive_sess_chev"),
+                            if self.drive_ui.show_session_options {
+                                1.0
+                            } else {
+                                0.0
+                            },
+                            motion::SpringConfig::SNAPPY,
+                        );
+                        let (chev_r, chev_resp) =
+                            ui.allocate_exact_size(Vec2::new(16.0, 22.0), Sense::click());
+                        crate::icons::paint_chevron(
+                            ui.painter(),
+                            chev_r.center(),
+                            7.0,
+                            open_t,
+                            p.text_secondary,
+                        );
                         let toggle_lbl = if self.drive_ui.show_session_options {
                             "Hide options".to_string()
                         } else {
@@ -43,7 +62,9 @@ impl ScrutineerUi {
                             );
                             format!("Options · {grip_lbl}")
                         };
-                        if button(ui, p, ButtonVariant::Subtle, &toggle_lbl, true, false).clicked()
+                        if chev_resp.clicked()
+                            || button(ui, p, ButtonVariant::Subtle, &toggle_lbl, true, false)
+                                .clicked()
                         {
                             self.drive_ui.show_session_options =
                                 !self.drive_ui.show_session_options;
@@ -93,8 +114,9 @@ impl ScrutineerUi {
                     });
                 }
 
-                // Advanced session options (collapsed by default so casual players see zero clutter)
-                if self.drive_ui.show_session_options {
+                // Advanced session options (spring-animated collapse, hidden by default)
+                let show_opts = self.drive_ui.show_session_options;
+                motion::animated_collapse(ui, Id::new("drive_session_opts"), show_opts, |ui| {
                     ui.add_space(Spacing::MD);
                     ui.separator();
                     ui.add_space(Spacing::SM);
@@ -189,7 +211,7 @@ impl ScrutineerUi {
                             resp.on_hover_text(txt(grip_desc_key(grip)));
                         }
                     });
-                }
+                });
             });
     }
 
@@ -223,12 +245,33 @@ impl ScrutineerUi {
                         status_badge(ui, p, StatusKind::Info, "Custom");
                     }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let open_t = motion::spring(
+                            ui.ctx(),
+                            Id::new("drive_real_chev"),
+                            if self.drive_ui.show_realism_custom {
+                                1.0
+                            } else {
+                                0.0
+                            },
+                            motion::SpringConfig::SNAPPY,
+                        );
+                        let (chev_r, chev_resp) =
+                            ui.allocate_exact_size(Vec2::new(16.0, 22.0), Sense::click());
+                        crate::icons::paint_chevron(
+                            ui.painter(),
+                            chev_r.center(),
+                            7.0,
+                            open_t,
+                            p.text_secondary,
+                        );
                         let lbl = if self.drive_ui.show_realism_custom {
                             "Done"
                         } else {
-                            "Customize…"
+                            "Customize"
                         };
-                        if button(ui, p, ButtonVariant::Subtle, lbl, true, false).clicked() {
+                        if chev_resp.clicked()
+                            || button(ui, p, ButtonVariant::Subtle, lbl, true, false).clicked()
+                        {
                             self.drive_ui.show_realism_custom = !self.drive_ui.show_realism_custom;
                         }
                     });
@@ -265,134 +308,140 @@ impl ScrutineerUi {
                             .font(TypeScale::caption())
                             .color(p.text_muted),
                     );
-                    return;
                 }
 
-                // Expanded power-user dials
-                ui.add_space(Spacing::MD);
-                ui.separator();
-                ui.add_space(Spacing::SM);
-
-                ui.horizontal_wrapped(|ui| {
-                    field_label(ui, p, "Traction Control");
-                    for (v, lbl) in [(0u8, "Off"), (1, "Factory"), (2, "On")] {
-                        if filter_chip(ui, p, lbl, a.traction_control == v).clicked() {
-                            a.traction_control = v;
-                            changed = true;
-                        }
-                    }
-                    ui.add_space(Spacing::LG);
-                    field_label(ui, p, "ABS");
-                    for (v, lbl) in [(0u8, "Off"), (1, "Factory"), (2, "On")] {
-                        if filter_chip(ui, p, lbl, a.abs == v).clicked() {
-                            a.abs = v;
-                            changed = true;
-                        }
-                    }
-                });
-                ui.add_space(Spacing::SM);
-                ui.horizontal_wrapped(|ui| {
-                    if filter_chip(ui, p, "Tyre blankets", a.tyre_blankets).clicked() {
-                        a.tyre_blankets = !a.tyre_blankets;
-                        changed = true;
-                    }
-                    if filter_chip(ui, p, "Auto clutch", a.auto_clutch).clicked() {
-                        a.auto_clutch = !a.auto_clutch;
-                        changed = true;
-                    }
-                    if filter_chip(ui, p, "Penalties", a.penalties).clicked() {
-                        a.penalties = !a.penalties;
-                        changed = true;
-                    }
+                // Expanded power-user dials (spring-animated height collapse)
+                let show_custom = self.drive_ui.show_realism_custom;
+                motion::animated_collapse(ui, Id::new("drive_realism_custom"), show_custom, |ui| {
                     ui.add_space(Spacing::MD);
-                    ui.horizontal(|ui| {
-                        toggle_switch(ui, p, &mut self.drive_form.extended_physics);
-                        ui.label(
-                            RichText::new("Use extended physics")
-                                .font(TypeScale::body())
-                                .color(p.text_primary),
-                        )
-                        .on_hover_text("Enable Custom Shaders Patch extended car & rain physics");
-                    });
-                });
-                ui.add_space(Spacing::MD);
-                ui.horizontal_wrapped(|ui| {
-                    ui.spacing_mut().item_spacing.x = Spacing::LG;
-                    ui.horizontal(|ui| {
-                        ui.label(
-                            RichText::new(format!("Damage {}%", a.damage_pct))
-                                .font(TypeScale::caption())
-                                .color(p.text_secondary),
-                        );
-                        if ui
-                            .add(egui::Slider::new(&mut a.damage_pct, 0..=100).show_value(false))
-                            .changed()
-                        {
-                            changed = true;
+                    ui.separator();
+                    ui.add_space(Spacing::SM);
+
+                    ui.horizontal_wrapped(|ui| {
+                        field_label(ui, p, "Traction Control");
+                        for (v, lbl) in [(0u8, "Off"), (1, "Factory"), (2, "On")] {
+                            if filter_chip(ui, p, lbl, a.traction_control == v).clicked() {
+                                a.traction_control = v;
+                                changed = true;
+                            }
+                        }
+                        ui.add_space(Spacing::LG);
+                        field_label(ui, p, "ABS");
+                        for (v, lbl) in [(0u8, "Off"), (1, "Factory"), (2, "On")] {
+                            if filter_chip(ui, p, lbl, a.abs == v).clicked() {
+                                a.abs = v;
+                                changed = true;
+                            }
                         }
                     });
-                    ui.horizontal(|ui| {
-                        ui.label(
-                            RichText::new(format!("Fuel {:.1}×", a.fuel_rate))
-                                .font(TypeScale::caption())
-                                .color(p.text_secondary),
-                        );
-                        if ui
-                            .add(
-                                egui::Slider::new(&mut a.fuel_rate, 0.0..=2.0)
-                                    .step_by(0.1)
-                                    .show_value(false),
+                    ui.add_space(Spacing::SM);
+                    ui.horizontal_wrapped(|ui| {
+                        if filter_chip(ui, p, "Tyre blankets", a.tyre_blankets).clicked() {
+                            a.tyre_blankets = !a.tyre_blankets;
+                            changed = true;
+                        }
+                        if filter_chip(ui, p, "Auto clutch", a.auto_clutch).clicked() {
+                            a.auto_clutch = !a.auto_clutch;
+                            changed = true;
+                        }
+                        if filter_chip(ui, p, "Penalties", a.penalties).clicked() {
+                            a.penalties = !a.penalties;
+                            changed = true;
+                        }
+                        ui.add_space(Spacing::MD);
+                        ui.horizontal(|ui| {
+                            toggle_switch(ui, p, &mut self.drive_form.extended_physics);
+                            ui.label(
+                                RichText::new("Use extended physics")
+                                    .font(TypeScale::body())
+                                    .color(p.text_primary),
                             )
-                            .changed()
-                        {
-                            changed = true;
-                        }
+                            .on_hover_text(
+                                "Enable Custom Shaders Patch extended car & rain physics",
+                            );
+                        });
                     });
-                    ui.horizontal(|ui| {
-                        ui.label(
-                            RichText::new(format!("Tyre wear {:.1}×", a.tyre_wear_rate))
-                                .font(TypeScale::caption())
-                                .color(p.text_secondary),
-                        );
-                        if ui
-                            .add(
-                                egui::Slider::new(&mut a.tyre_wear_rate, 0.0..=2.0)
-                                    .step_by(0.1)
+                    ui.add_space(Spacing::MD);
+                    ui.horizontal_wrapped(|ui| {
+                        ui.spacing_mut().item_spacing.x = Spacing::LG;
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                RichText::new(format!("Damage {}%", a.damage_pct))
+                                    .font(TypeScale::caption())
+                                    .color(p.text_secondary),
+                            );
+                            if ui
+                                .add(
+                                    egui::Slider::new(&mut a.damage_pct, 0..=100).show_value(false),
+                                )
+                                .changed()
+                            {
+                                changed = true;
+                            }
+                        });
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                RichText::new(format!("Fuel {:.1}×", a.fuel_rate))
+                                    .font(TypeScale::caption())
+                                    .color(p.text_secondary),
+                            );
+                            if ui
+                                .add(
+                                    egui::Slider::new(&mut a.fuel_rate, 0.0..=2.0)
+                                        .step_by(0.1)
+                                        .show_value(false),
+                                )
+                                .changed()
+                            {
+                                changed = true;
+                            }
+                        });
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                RichText::new(format!("Tyre wear {:.1}×", a.tyre_wear_rate))
+                                    .font(TypeScale::caption())
+                                    .color(p.text_secondary),
+                            );
+                            if ui
+                                .add(
+                                    egui::Slider::new(&mut a.tyre_wear_rate, 0.0..=2.0)
+                                        .step_by(0.1)
+                                        .show_value(false),
+                                )
+                                .changed()
+                            {
+                                changed = true;
+                            }
+                        });
+                    });
+                    ui.add_space(Spacing::SM);
+                    ui.horizontal_wrapped(|ui| {
+                        ui.spacing_mut().item_spacing.x = Spacing::LG;
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                RichText::new(format!("Ballast {} kg", self.drive_form.ballast_kg))
+                                    .font(TypeScale::caption())
+                                    .color(p.text_secondary),
+                            );
+                            ui.add(
+                                egui::Slider::new(&mut self.drive_form.ballast_kg, 0..=200)
                                     .show_value(false),
-                            )
-                            .changed()
-                        {
-                            changed = true;
-                        }
-                    });
-                });
-                ui.add_space(Spacing::SM);
-                ui.horizontal_wrapped(|ui| {
-                    ui.spacing_mut().item_spacing.x = Spacing::LG;
-                    ui.horizontal(|ui| {
-                        ui.label(
-                            RichText::new(format!("Ballast {} kg", self.drive_form.ballast_kg))
+                            );
+                        });
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                RichText::new(format!(
+                                    "Restrictor {}%",
+                                    self.drive_form.restrictor_pct
+                                ))
                                 .font(TypeScale::caption())
                                 .color(p.text_secondary),
-                        );
-                        ui.add(
-                            egui::Slider::new(&mut self.drive_form.ballast_kg, 0..=200)
-                                .show_value(false),
-                        );
-                    });
-                    ui.horizontal(|ui| {
-                        ui.label(
-                            RichText::new(format!(
-                                "Restrictor {}%",
-                                self.drive_form.restrictor_pct
-                            ))
-                            .font(TypeScale::caption())
-                            .color(p.text_secondary),
-                        );
-                        ui.add(
-                            egui::Slider::new(&mut self.drive_form.restrictor_pct, 0..=100)
-                                .show_value(false),
-                        );
+                            );
+                            ui.add(
+                                egui::Slider::new(&mut self.drive_form.restrictor_pct, 0..=100)
+                                    .show_value(false),
+                            );
+                        });
                     });
                 });
             });

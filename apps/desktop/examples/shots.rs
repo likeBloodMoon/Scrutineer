@@ -344,6 +344,7 @@ struct ShotApp {
     ui: ScrutineerUi,
     world: World,
     thumbs: ThumbCache,
+    thumb_accents: std::collections::HashMap<PathBuf, egui::Color32>,
     scenarios: Vec<Scenario>,
     scenario: usize,
     step: usize,
@@ -377,6 +378,7 @@ impl ShotApp {
             ui,
             world,
             thumbs: ThumbCache::with_disk_cache(ctx.clone(), None),
+            thumb_accents: std::collections::HashMap::new(),
             scenarios,
             scenario: 0,
             step: 0,
@@ -600,7 +602,9 @@ impl eframe::App for ShotApp {
 
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.world.poll();
-        self.thumbs.poll(ctx);
+        for (path, color) in self.thumbs.poll(ctx) {
+            self.thumb_accents.insert(path, color);
+        }
         if self.phase == Phase::Capturing {
             self.save_capture(ctx);
         }
@@ -661,6 +665,7 @@ impl eframe::App for ShotApp {
             mod_sizes: &std::collections::HashMap::new(),
             replays: &w.replays,
             setups: &w.setups,
+            thumb_accents: &self.thumb_accents,
         };
         // Actions (launch, favourites, …) are ignored: shots never touch the game or state.
         let _ = self

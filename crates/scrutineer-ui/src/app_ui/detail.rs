@@ -32,10 +32,25 @@ impl ScrutineerUi {
             .or(car.preview.as_deref());
         let tex = active_preview.and_then(&mut *get_thumb);
 
-        // 1. Hero image (shows selected skin)
+        // 1. Hero image (shows selected skin) with subtle ambient livery aurora behind it
         let w = ui.available_width();
         let h = (w * 9.0 / 16.0).round();
         let (rect, _) = ui.allocate_exact_size(Vec2::new(w, h), Sense::hover());
+        let aurora_color = active_preview
+            .and_then(|lp| snap.thumb_accents.get(lp).copied())
+            .unwrap_or(p.accent_fill);
+        let aura_alpha = if self.theme_mode == ThemeMode::Dark {
+            0.18
+        } else {
+            0.09
+        };
+        crate::motion::paint_ambient_aurora(
+            ui,
+            rect.expand2(Vec2::new(16.0, 20.0)),
+            Id::new("detail_car_aurora"),
+            aurora_color,
+            aura_alpha,
+        );
         paint_image_or_placeholder(
             ui,
             p,

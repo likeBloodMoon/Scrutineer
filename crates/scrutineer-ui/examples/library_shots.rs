@@ -333,6 +333,7 @@ impl eframe::App for ShotApp {
             mod_sizes: &HashMap::new(),
             replays: &[],
             setups: &[],
+            thumb_accents: &HashMap::new(),
         };
 
         let _ = self.ui.update(ctx, &snap, |path| {

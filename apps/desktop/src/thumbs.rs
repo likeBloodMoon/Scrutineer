@@ -7,7 +7,7 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 use std::time::UNIX_EPOCH;
 
-use eframe::egui::{ColorImage, Context, TextureHandle, TextureOptions};
+use eframe::egui::{Color32, ColorImage, Context, TextureHandle, TextureOptions};
 use image::imageops::FilterType;
 
 const THUMB_MAX_W: u32 = 480;
@@ -35,6 +35,7 @@ struct RequestQueue {
 struct DecodedThumb {
     path: PathBuf,
     image: Option<ColorImage>,
+    accent: Option<Color32>,
     bytes: usize,
 }
 
@@ -72,8 +73,17 @@ impl ThumbCache {
             thread::spawn(move || {
                 while let Some(path) = queue.pop_newest() {
                     let image = decode_thumbnail_cached(&path, cache_dir.as_deref());
+                    let accent = image.as_ref().and_then(extract_livery_accent);
                     let bytes = image.as_ref().map(|i| i.pixels.len() * 4).unwrap_or(0);
-                    if tx.send(DecodedThumb { path, image, bytes }).is_err() {
+                    if tx
+                        .send(DecodedThumb {
+                            path,
+                            image,
+                            accent,
+                            bytes,
+                        })
+                        .is_err()
+                    {
                         break;
                     }
                     ctx_clone.request_repaint();
@@ -101,8 +111,10 @@ impl ThumbCache {
         }
     }
 
-    /// Upload any thumbnails decoded since the last frame and enforce the 128 MB cap.
-    pub fn poll(&mut self, ctx: &Context) {
+    /// Upload any thumbnails decoded since the last frame and enforce the 64 MB cap.
+    /// Returns any newly extracted dominant livery accent colors.
+    pub fn poll(&mut self, ctx: &Context) -> Vec<(PathBuf, Color32)> {
+        let mut new_accents = Vec::new();
         while let Ok(decoded) = self.res_rx.try_recv() {
             self.in_flight.remove(&decoded.path);
             let handle = decoded.image.map(|img| {
@@ -110,6 +122,9 @@ impl ThumbCache {
                 ctx.load_texture(name, img, TextureOptions::LINEAR)
             });
             self.tick = self.tick.wrapping_add(1);
+            if let Some(color) = decoded.accent {
+                new_accents.push((decoded.path.clone(), color));
+            }
             if let Some(old) = self.entries.insert(
                 decoded.path,
                 CachedEntry {
@@ -123,6 +138,7 @@ impl ThumbCache {
             self.total_bytes += decoded.bytes;
         }
         self.evict_if_over_cap();
+        new_accents
     }
 
     /// Return a cached texture, or queue a background decode if not yet requested.
@@ -280,4 +296,49 @@ fn decode_thumbnail_cached(path: &Path, disk_dir: Option<&Path>) -> Option<Color
     let rgba = resized.to_rgba8();
     let size = [rgba.width() as usize, rgba.height() as usize];
     Some(ColorImage::from_rgba_unmultiplied(size, rgba.as_raw()))
+}
+
+/// Extract a vibrant dominant livery accent color from a decoded thumbnail by weighting pixels
+/// by chroma squared (naturally ignoring studio dark/gray backgrounds).
+fn extract_livery_accent(img: &ColorImage) -> Option<Color32> {
+    let mut sum_r = 0.0_f64;
+    let mut sum_g = 0.0_f64;
+    let mut sum_b = 0.0_f64;
+    let mut sum_w = 0.0_f64;
+
+    for px in img.pixels.iter().step_by(8) {
+        if px.a() < 180 {
+            continue;
+        }
+        let r = f64::from(px.r());
+        let g = f64::from(px.g());
+        let b = f64::from(px.b());
+        let max = r.max(g).max(b);
+        let min = r.min(g).min(b);
+        let chroma = max - min;
+        if chroma < 28.0 || max < 42.0 {
+            continue;
+        }
+        let w = (chroma / 255.0).powi(2) * (max / 255.0);
+        sum_r += r * w;
+        sum_g += g * w;
+        sum_b += b * w;
+        sum_w += w;
+    }
+
+    if sum_w < 1.0 {
+        return None;
+    }
+    let mut r = (sum_r / sum_w).clamp(0.0, 255.0);
+    let mut g = (sum_g / sum_w).clamp(0.0, 255.0);
+    let mut b = (sum_b / sum_w).clamp(0.0, 255.0);
+    // Gently boost vibrancy so dark-paint cars still cast a tasteful ambient glow.
+    let max = r.max(g).max(b).max(1.0);
+    if max < 185.0 {
+        let boost = 185.0 / max;
+        r = (r * boost).min(255.0);
+        g = (g * boost).min(255.0);
+        b = (b * boost).min(255.0);
+    }
+    Some(Color32::from_rgb(r as u8, g as u8, b as u8))
 }

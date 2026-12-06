@@ -271,6 +271,237 @@ pub fn rise(t: f32, distance: f32) -> Vec2 {
     Vec2::new(0.0, (1.0 - t) * distance)
 }
 
+/// Physical spring tuning (`k` stiffness, `c` damping, unit mass `m = 1`).
+#[derive(Clone, Copy, Debug)]
+pub struct SpringConfig {
+    pub stiffness: f32,
+    pub damping: f32,
+}
+
+impl SpringConfig {
+    /// Crisp, zero-sluggishness response for segmented tabs, toggles, and selection pills.
+    pub const SNAPPY: Self = Self {
+        stiffness: 440.0,
+        damping: 34.0,
+    };
+    /// Liquid, critically-close glide for collapsible panels, drawers, and ambient colors.
+    pub const SMOOTH: Self = Self {
+        stiffness: 260.0,
+        damping: 29.0,
+    };
+    /// Subtle tactile bounce for hero lifts and primary buttons.
+    pub const TACTILE: Self = Self {
+        stiffness: 500.0,
+        damping: 26.0,
+    };
+}
+
+#[derive(Clone, Copy)]
+struct SpringMem {
+    pos: f32,
+    vel: f32,
+    last_time: f64,
+}
+
+/// Advance a unit-mass damped harmonic oscillator analytically by `dt` seconds.
+/// Exact closed-form solution: 100% frame-rate independent from 30 Hz to 360 Hz.
+pub fn step_spring_analytical(
+    pos: f32,
+    vel: f32,
+    target: f32,
+    dt: f32,
+    cfg: SpringConfig,
+) -> (f32, f32) {
+    if dt <= 0.0 {
+        return (pos, vel);
+    }
+    let dt = dt.min(0.05);
+    let x0 = pos - target;
+    let v0 = vel;
+    let k = cfg.stiffness.max(1.0);
+    let c = cfg.damping.max(0.1);
+    let disc = c * c - 4.0 * k;
+
+    let (x, v) = if disc > 1e-4 {
+        // Overdamped
+        let s = disc.sqrt();
+        let r1 = (-c - s) * 0.5;
+        let r2 = (-c + s) * 0.5;
+        let c1 = (v0 - r2 * x0) / (r1 - r2);
+        let c2 = x0 - c1;
+        let e1 = (r1 * dt).exp();
+        let e2 = (r2 * dt).exp();
+        (c1 * e1 + c2 * e2, c1 * r1 * e1 + c2 * r2 * e2)
+    } else if disc < -1e-4 {
+        // Underdamped
+        let omega_0 = k.sqrt();
+        let zeta = c / (2.0 * omega_0);
+        let omega_d = omega_0 * (1.0 - zeta * zeta).sqrt();
+        let decay = (-zeta * omega_0 * dt).exp();
+        let cos_t = (omega_d * dt).cos();
+        let sin_t = (omega_d * dt).sin();
+        let c1 = x0;
+        let c2 = (v0 + zeta * omega_0 * x0) / omega_d;
+        let x_new = decay * (c1 * cos_t + c2 * sin_t);
+        let v_new = decay
+            * ((-zeta * omega_0 * c1 + omega_d * c2) * cos_t
+                + (-zeta * omega_0 * c2 - omega_d * c1) * sin_t);
+        (x_new, v_new)
+    } else {
+        // Critically damped
+        let r = -c * 0.5;
+        let e = (r * dt).exp();
+        let c1 = x0;
+        let c2 = v0 - r * x0;
+        let x_new = (c1 + c2 * dt) * e;
+        let v_new = (c2 + r * (c1 + c2 * dt)) * e;
+        (x_new, v_new)
+    };
+
+    if x.abs() < 0.002 && v.abs() < 0.01 {
+        (target, 0.0)
+    } else {
+        (target + x, v)
+    }
+}
+
+/// Spring-driven scalar stored in egui temp memory. Snaps on first call, preserves
+/// velocity on mid-flight retargeting, and costs 0 repaints once settled.
+pub fn spring(ctx: &Context, id: Id, target: f32, cfg: SpringConfig) -> f32 {
+    if reduced(ctx) {
+        ctx.data_mut(|d| d.remove::<SpringMem>(id));
+        return target;
+    }
+    let t_now = now(ctx);
+    let mut st = ctx
+        .data(|d| d.get_temp::<SpringMem>(id))
+        .unwrap_or(SpringMem {
+            pos: target,
+            vel: 0.0,
+            last_time: t_now,
+        });
+    let dt = (t_now - st.last_time).max(0.0) as f32;
+    if dt > 0.0 {
+        let (p, v) = step_spring_analytical(st.pos, st.vel, target, dt, cfg);
+        st.pos = p;
+        st.vel = v;
+        st.last_time = t_now;
+    }
+    if (st.pos - target).abs() > 0.002 || st.vel.abs() > 0.01 {
+        ctx.request_repaint();
+    }
+    ctx.data_mut(|d| d.insert_temp(id, st));
+    st.pos
+}
+
+/// Spring-driven rectangle measured relative to `origin` (so scrolling moves rigidly while
+/// changing the active segment glides smoothly with physical momentum).
+pub fn spring_rect_in(
+    ctx: &Context,
+    id: Id,
+    target: Rect,
+    origin: egui::Pos2,
+    cfg: SpringConfig,
+) -> Rect {
+    let rel = target.translate(-origin.to_vec2());
+    let f = |k: &str, v: f32| spring(ctx, id.with(k), v, cfg);
+    Rect::from_min_max(
+        egui::pos2(f("x0", rel.min.x), f("y0", rel.min.y)),
+        egui::pos2(f("x1", rel.max.x), f("y1", rel.max.y)),
+    )
+    .translate(origin.to_vec2())
+}
+
+/// Spring-driven color crossfade (ideal for ambient livery glow transitions).
+pub fn spring_color(ctx: &Context, id: Id, target: Color32, cfg: SpringConfig) -> Color32 {
+    let [r, g, b, a] = target.to_array();
+    let f = |k: &str, v: u8| {
+        spring(ctx, id.with(k), f32::from(v), cfg)
+            .clamp(0.0, 255.0)
+            .round() as u8
+    };
+    Color32::from_rgba_unmultiplied(f("r", r), f("g", g), f("b", b), f("a", a))
+}
+
+/// Smooth spring-animated collapsible container: remembers its expanded height and smoothly
+/// clips/expands with `SpringConfig::SMOOTH` when `open` toggles (zero layout pop).
+pub fn animated_collapse(ui: &mut egui::Ui, id: Id, open: bool, body: impl FnOnce(&mut egui::Ui)) {
+    let t = spring(
+        ui.ctx(),
+        id.with("open"),
+        if open { 1.0 } else { 0.0 },
+        SpringConfig::SMOOTH,
+    )
+    .clamp(0.0, 1.0);
+    if t <= 0.005 {
+        return;
+    }
+    if t >= 0.995 && open {
+        let resp = ui.vertical(body).response;
+        ui.ctx()
+            .data_mut(|d| d.insert_temp(id.with("h"), resp.rect.height()));
+        return;
+    }
+
+    let measured_h = ui
+        .ctx()
+        .data(|d| d.get_temp::<f32>(id.with("h")))
+        .unwrap_or(140.0);
+    let shown_h = (measured_h * t).max(1.0);
+    let avail_w = ui.available_width();
+    let (clip_rect, _) = ui.allocate_exact_size(Vec2::new(avail_w, shown_h), egui::Sense::hover());
+    let mut child = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(Rect::from_min_size(
+                clip_rect.min,
+                Vec2::new(avail_w, measured_h.max(shown_h)),
+            ))
+            .layout(egui::Layout::top_down(egui::Align::LEFT)),
+    );
+    child.set_clip_rect(clip_rect.intersect(ui.clip_rect()));
+    child.multiply_opacity(t);
+    let inner_resp = child.vertical(body).response;
+    ui.ctx()
+        .data_mut(|d| d.insert_temp(id.with("h"), inner_resp.rect.height().max(24.0)));
+}
+
+/// Paint a smooth GPU vertex-interpolated radial ambient aurora glow behind a hero stage.
+/// Crossfades organically via `SpringConfig::SMOOTH` when the selected car livery color changes.
+pub fn paint_ambient_aurora(
+    ui: &egui::Ui,
+    rect: Rect,
+    id: Id,
+    target_color: Color32,
+    peak_alpha: f32,
+) {
+    let c = spring_color(ui.ctx(), id, target_color, SpringConfig::SMOOTH);
+    let alpha = (peak_alpha.clamp(0.0, 1.0) * 255.0).round() as u8;
+    if alpha == 0 {
+        return;
+    }
+    let center_col = Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), alpha);
+    let edge_col = Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), 0);
+
+    let center = egui::pos2(rect.center().x, rect.top() + rect.height() * 0.36);
+    let rx = rect.width() * 0.62;
+    let ry = rect.height() * 0.78;
+    let segs: u32 = 36;
+
+    let mut mesh = egui::Mesh::default();
+    mesh.colored_vertex(center, center_col);
+    for i in 0..=segs {
+        let ang = (i as f32 / segs as f32) * std::f32::consts::TAU;
+        let pt = egui::pos2(center.x + ang.cos() * rx, center.y + ang.sin() * ry);
+        mesh.colored_vertex(pt, edge_col);
+    }
+    for i in 1..=segs {
+        mesh.add_triangle(0, i, i + 1);
+    }
+    ui.painter()
+        .with_clip_rect(rect.intersect(ui.clip_rect()))
+        .add(egui::Shape::mesh(mesh));
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -367,5 +598,30 @@ mod tests {
         assert_eq!((r.0, r.1), (Some(1), 2));
         frame(&ctx, 3.0, |c| r = crossfade(c, id, 2, 1.0));
         assert_eq!((r.0, r.2), (None, 1.0));
+    }
+
+    #[test]
+    fn analytical_spring_is_framerate_independent_and_settles() {
+        // Stepping 10 frames at 60Hz (total 1/6s) must match 40 frames at 240Hz.
+        let cfg = SpringConfig::SNAPPY;
+        let (mut p60, mut v60) = (0.0, 0.0);
+        for _ in 0..10 {
+            (p60, v60) = step_spring_analytical(p60, v60, 100.0, 1.0 / 60.0, cfg);
+        }
+        let (mut p240, mut v240) = (0.0, 0.0);
+        for _ in 0..40 {
+            (p240, v240) = step_spring_analytical(p240, v240, 100.0, 1.0 / 240.0, cfg);
+        }
+        assert!(
+            (p60 - p240).abs() < 0.05,
+            "60Hz ({p60}) and 240Hz ({p240}) must match"
+        );
+        // Settles cleanly within 1.5s.
+        let (mut ps, mut vs) = (0.0, 0.0);
+        for _ in 0..90 {
+            (ps, vs) = step_spring_analytical(ps, vs, 100.0, 1.0 / 60.0, cfg);
+        }
+        assert_eq!(ps, 100.0);
+        assert_eq!(vs, 0.0);
     }
 }

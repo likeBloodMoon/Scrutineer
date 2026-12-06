@@ -4,6 +4,8 @@ use egui::{
 };
 
 use crate::fonts::semibold_family;
+use crate::icons::{NavIcon, paint_nav_icon};
+use crate::motion::{self, SpringConfig};
 use crate::theme::{Motion, Palette, Radius, Spacing, TypeScale};
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -169,16 +171,18 @@ pub fn sidebar_nav_item(
     count: Option<usize>,
     active: bool,
 ) -> Response {
-    sidebar_nav_item_with(ui, p, motion, label, count, active, true)
+    sidebar_nav_item_with(ui, p, motion, label, None, count, active, true)
 }
 
 /// [`sidebar_nav_item`]; with `paint_indicator = false` the caller draws the active
 /// background and bar itself (e.g. one indicator that glides between items).
+#[allow(clippy::too_many_arguments)]
 pub fn sidebar_nav_item_with(
     ui: &mut Ui,
     p: &Palette,
     motion: Motion,
     label: &str,
+    icon: Option<NavIcon>,
     count: Option<usize>,
     active: bool,
     paint_indicator: bool,
@@ -216,8 +220,20 @@ pub fn sidebar_nav_item_with(
     } else {
         p.text_secondary
     };
+    let text_left = if let Some(ic) = icon {
+        let icon_color = if active { p.accent_text } else { p.text_muted };
+        paint_nav_icon(
+            ui.painter(),
+            ic,
+            Pos2::new(rect.left() + Spacing::MD + 7.0, rect.center().y),
+            icon_color,
+        );
+        rect.left() + Spacing::MD + 24.0
+    } else {
+        rect.left() + Spacing::MD
+    };
     ui.painter().text(
-        Pos2::new(rect.left() + Spacing::MD, rect.center().y),
+        Pos2::new(text_left, rect.center().y),
         Align2::LEFT_CENTER,
         label,
         FontId::new(TypeScale::BODY, semibold_family()),
@@ -586,8 +602,8 @@ pub fn debug_hud(
         });
 }
 
-/// Segmented tab bar: a recessed pill track with an elevated active segment.
-/// Gives top-level section tabs an intentional, cohesive desktop feel instead of loose bordered buttons.
+/// Segmented tab bar: a recessed pill track with a spring-gliding elevated active segment
+/// and a subtle 1px top specular highlight for crisp Apple/Linear-grade surface depth.
 pub fn segmented_tabs<T: Copy + PartialEq>(
     ui: &mut Ui,
     p: &Palette,
@@ -595,6 +611,11 @@ pub fn segmented_tabs<T: Copy + PartialEq>(
     active: &mut T,
 ) -> bool {
     let mut changed = false;
+    let tab_id = ui
+        .id()
+        .with("seg_tabs")
+        .with(options.len())
+        .with(options.first().map(|(_, l)| *l).unwrap_or(""));
     egui::Frame::NONE
         .fill(p.bg_canvas)
         .stroke(Stroke::new(1.0, p.border_subtle))
@@ -603,6 +624,12 @@ pub fn segmented_tabs<T: Copy + PartialEq>(
         .show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 2.0;
+                let origin = ui.cursor().min;
+                let pill_fill = ui.painter().add(egui::Shape::Noop);
+                let pill_stroke = ui.painter().add(egui::Shape::Noop);
+                let pill_rim = ui.painter().add(egui::Shape::Noop);
+                let mut active_rect = None;
+
                 for &(val, label) in options {
                     let is_active = *active == val;
                     let font = if is_active {
@@ -623,17 +650,7 @@ pub fn segmented_tabs<T: Copy + PartialEq>(
                     let size = Vec2::new(galley.size().x + pad.x * 2.0, 26.0);
                     let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
                     if is_active {
-                        ui.painter().rect_filled(
-                            rect,
-                            CornerRadius::same(Radius::SM),
-                            p.bg_elevated,
-                        );
-                        ui.painter().rect_stroke(
-                            rect,
-                            CornerRadius::same(Radius::SM),
-                            Stroke::new(1.0, p.border_strong),
-                            StrokeKind::Inside,
-                        );
+                        active_rect = Some(rect);
                     } else if resp.hovered() {
                         ui.painter().rect_filled(
                             rect,
@@ -654,12 +671,46 @@ pub fn segmented_tabs<T: Copy + PartialEq>(
                         changed = true;
                     }
                 }
+
+                if let Some(target) = active_rect {
+                    let r = motion::spring_rect_in(
+                        ui.ctx(),
+                        tab_id,
+                        target,
+                        origin,
+                        SpringConfig::SNAPPY,
+                    );
+                    ui.painter().set(
+                        pill_fill,
+                        egui::Shape::rect_filled(r, CornerRadius::same(Radius::SM), p.bg_elevated),
+                    );
+                    ui.painter().set(
+                        pill_stroke,
+                        egui::Shape::rect_stroke(
+                            r,
+                            CornerRadius::same(Radius::SM),
+                            Stroke::new(1.0, p.border_strong),
+                            StrokeKind::Inside,
+                        ),
+                    );
+                    // Subtle top-edge inner specular highlight
+                    ui.painter().set(
+                        pill_rim,
+                        egui::Shape::line_segment(
+                            [
+                                Pos2::new(r.left() + 4.0, r.top() + 1.0),
+                                Pos2::new(r.right() - 4.0, r.top() + 1.0),
+                            ],
+                            Stroke::new(1.0, Color32::from_white_alpha(18)),
+                        ),
+                    );
+                }
             });
         });
     changed
 }
 
-/// Modern animated pill toggle switch (replaces raw checkboxes for settings & CSP toggles).
+/// Modern spring-animated pill toggle switch (replaces raw checkboxes for settings & CSP toggles).
 pub fn toggle_switch(ui: &mut Ui, p: &Palette, on: &mut bool) -> Response {
     let desired_size = Vec2::new(38.0, 20.0);
     let (rect, mut resp) = ui.allocate_exact_size(desired_size, Sense::click());
@@ -668,7 +719,13 @@ pub fn toggle_switch(ui: &mut Ui, p: &Palette, on: &mut bool) -> Response {
         resp.mark_changed();
     }
     if ui.is_rect_visible(rect) {
-        let t = ui.ctx().animate_bool_responsive(resp.id, *on);
+        let t = motion::spring(
+            ui.ctx(),
+            resp.id.with("sw"),
+            if *on { 1.0 } else { 0.0 },
+            SpringConfig::SNAPPY,
+        )
+        .clamp(0.0, 1.0);
         let radius = rect.height() * 0.5;
         let off_bg = p.bg_elevated;
         let on_bg = p.accent_fill;

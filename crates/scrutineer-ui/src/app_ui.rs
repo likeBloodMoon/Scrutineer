@@ -88,6 +88,17 @@ impl Section {
             Self::Settings => "nav-settings",
         }
     }
+
+    fn icon(self) -> crate::icons::NavIcon {
+        match self {
+            Self::Drive => crate::icons::NavIcon::Drive,
+            Self::Library => crate::icons::NavIcon::Library,
+            Self::Online => crate::icons::NavIcon::Online,
+            Self::Mods => crate::icons::NavIcon::Mods,
+            Self::Evo => crate::icons::NavIcon::Evo,
+            Self::Settings => crate::icons::NavIcon::Settings,
+        }
+    }
 }
 
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
@@ -310,6 +321,8 @@ pub struct UiSnapshot<'a> {
     pub replays: &'a [ReplayEntry],
     /// Car setups in `Documents/Assetto Corsa/setups`.
     pub setups: &'a [SetupEntry],
+    /// Extracted dominant livery accent colors per thumbnail path (for ambient hero glow).
+    pub thumb_accents: &'a HashMap<PathBuf, Color32>,
 }
 
 /// Pure UI state machine — performs zero disk or network I/O.
@@ -711,17 +724,18 @@ impl ScrutineerUi {
                         &p,
                         motion,
                         txt(sec.msg_id()),
+                        Some(sec.icon()),
                         None,
                         self.section == sec,
                         false,
                     );
                     if self.section == sec {
-                        let r = crate::motion::glide_rect_in(
+                        let r = crate::motion::spring_rect_in(
                             ctx,
                             Id::new("sidebar_indicator"),
                             resp.rect,
                             indicator_origin,
-                            crate::motion::GLIDE,
+                            crate::motion::SpringConfig::SNAPPY,
                         );
                         ui.painter().set(
                             indicator_bg,
@@ -1566,6 +1580,7 @@ mod tests {
                 mod_sizes: &HashMap::new(),
                 replays: &[],
                 setups: &[],
+                thumb_accents: &HashMap::new(),
             };
             let mut actions = Vec::new();
             let _ = self.ctx.run(egui::RawInput::default(), |ctx| {
