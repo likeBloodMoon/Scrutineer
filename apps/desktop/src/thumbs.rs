@@ -13,7 +13,7 @@ use image::imageops::FilterType;
 const THUMB_MAX_W: u32 = 480;
 const THUMB_MAX_H: u32 = 270;
 const WORKER_THREADS: usize = 2;
-const MAX_CACHE_BYTES: usize = 128 * 1024 * 1024;
+const MAX_CACHE_BYTES: usize = 64 * 1024 * 1024;
 /// Pending decodes beyond this are dropped oldest-first: after fast scrolling they are
 /// for cards that are long off-screen, and will be re-requested if they come back.
 const MAX_PENDING: usize = 96;
@@ -242,7 +242,14 @@ fn thumb_cache_key(path: &Path) -> Option<String> {
 }
 
 fn decode_thumbnail_cached(path: &Path, disk_dir: Option<&Path>) -> Option<ColorImage> {
-    let cached_path = disk_dir.and_then(|dir| thumb_cache_key(path).map(|k| dir.join(k)));
+    let is_png = path
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("png"));
+    let cached_path = if is_png {
+        None
+    } else {
+        disk_dir.and_then(|dir| thumb_cache_key(path).map(|k| dir.join(k)))
+    };
     if let Some(cp) = &cached_path
         && cp.is_file()
         && let Ok(img) = image::open(cp)

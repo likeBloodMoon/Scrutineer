@@ -8,7 +8,8 @@ use scrutineer_content::{is_official_car, is_official_track};
 use scrutineer_install::{ArchivePreview, ModKind, format_bytes};
 
 use crate::components::{
-    ButtonVariant, StatusKind, button, callout, empty_state, filter_chip, status_badge,
+    ButtonVariant, StatusKind, button, callout, empty_state, filter_chip, segmented_tabs,
+    status_badge,
 };
 use crate::fonts::semibold_family;
 use crate::theme::{Motion, Palette, Radius, Spacing, TypeScale};
@@ -150,35 +151,34 @@ impl ScrutineerUi {
             .cars
             .iter()
             .filter(|c| !is_official_car(&c.id))
-            .filter_map(|c| snap.mod_sizes.get(&c.id))
+            .filter_map(|c| snap.mod_sizes.get(&format!("car:{}", c.id)))
             .copied()
             .sum::<u64>()
             + snap
                 .tracks
                 .iter()
                 .filter(|t| !is_official_track(&t.id))
-                .filter_map(|t| snap.mod_sizes.get(&t.id))
+                .filter_map(|t| snap.mod_sizes.get(&format!("track:{}", t.id)))
                 .copied()
                 .sum::<u64>();
 
         // Header & Sub-view tabs (Level 2)
+        let inst_lbl = format!("Installed ({installed_mods_count})");
+        let dis_lbl = format!("Disabled ({disabled_count})");
+        let q_lbl = format!("Queue ({queue_count})");
+        let rep_lbl = format!("Replays ({replays_setups_count})");
         ui.horizontal_wrapped(|ui| {
-            for (tab, label) in [
-                (
-                    ModsTab::Installed,
-                    format!("Installed Mods ({installed_mods_count})"),
-                ),
-                (ModsTab::Disabled, format!("Disabled ({disabled_count})")),
-                (ModsTab::Queue, format!("Install Queue ({queue_count})")),
-                (
-                    ModsTab::ReplaysSetups,
-                    format!("Replays & Setups ({replays_setups_count})"),
-                ),
-            ] {
-                if filter_chip(ui, p, &label, self.mods_ui.tab == tab).clicked() {
-                    self.mods_ui.tab = tab;
-                }
-            }
+            segmented_tabs(
+                ui,
+                p,
+                &[
+                    (ModsTab::Installed, inst_lbl.as_str()),
+                    (ModsTab::Disabled, dis_lbl.as_str()),
+                    (ModsTab::Queue, q_lbl.as_str()),
+                    (ModsTab::ReplaysSetups, rep_lbl.as_str()),
+                ],
+                &mut self.mods_ui.tab,
+            );
             if total_mod_bytes > 0 {
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     mod_kind_pill(

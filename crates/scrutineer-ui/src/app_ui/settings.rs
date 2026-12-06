@@ -38,16 +38,17 @@ impl ScrutineerUi {
                     .color(p.text_primary),
             );
             ui.add_space(Spacing::MD);
-            for (tab, label) in [
-                (SettingsTab::General, "General"),
-                (SettingsTab::VideoAudio, "Video & Audio"),
-                (SettingsTab::ControlsFfb, "Controls & FFB"),
-                (SettingsTab::CspModules, "Custom Shaders Patch"),
-            ] {
-                if filter_chip(ui, p, label, self.settings_tab == tab).clicked() {
-                    self.settings_tab = tab;
-                }
-            }
+            segmented_tabs(
+                ui,
+                p,
+                &[
+                    (SettingsTab::General, "General"),
+                    (SettingsTab::VideoAudio, "Video & Audio"),
+                    (SettingsTab::ControlsFfb, "Controls & FFB"),
+                    (SettingsTab::CspModules, "Custom Shaders Patch"),
+                ],
+                &mut self.settings_tab,
+            );
             if self.settings_tab == SettingsTab::CspModules
                 && let Some(ver) = &self.ac_settings.csp_version
             {

@@ -17,25 +17,28 @@ impl ScrutineerUi {
         F: FnMut(&Path) -> Option<TextureHandle>,
     {
         // Sub-view tabs (Level 2) + View toggle
+        let cars_lbl = format!("{} ({})", txt("lib-cars"), snap.cars.len());
+        let tracks_lbl = format!("{} ({})", txt("lib-tracks"), snap.tracks.len());
         ui.horizontal(|ui| {
-            for (tab, id, count) in [
-                (LibraryTab::Cars, "lib-cars", snap.cars.len()),
-                (LibraryTab::Tracks, "lib-tracks", snap.tracks.len()),
-            ] {
-                let label = format!("{} ({count})", txt(id));
-                if filter_chip(ui, p, &label, self.library_tab == tab).clicked() {
-                    self.library_tab = tab;
-                    self.focused_pos = 0;
-                }
+            if segmented_tabs(
+                ui,
+                p,
+                &[
+                    (LibraryTab::Cars, cars_lbl.as_str()),
+                    (LibraryTab::Tracks, tracks_lbl.as_str()),
+                ],
+                &mut self.library_tab,
+            ) {
+                self.focused_pos = 0;
             }
 
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if filter_chip(ui, p, "List", self.view_mode == ViewMode::List).clicked() {
-                    self.view_mode = ViewMode::List;
-                }
-                if filter_chip(ui, p, "Grid", self.view_mode == ViewMode::Grid).clicked() {
-                    self.view_mode = ViewMode::Grid;
-                }
+                segmented_tabs(
+                    ui,
+                    p,
+                    &[(ViewMode::Grid, "Grid"), (ViewMode::List, "List")],
+                    &mut self.view_mode,
+                );
             });
         });
 
@@ -43,11 +46,7 @@ impl ScrutineerUi {
 
         // Search & primary controls row
         let mut changed = false;
-        let search_w = if ui.available_width() < 620.0 {
-            210.0
-        } else {
-            280.0
-        };
+        let search_w = (ui.available_width() - 280.0).clamp(150.0, 260.0);
         ui.horizontal_wrapped(|ui| {
             if search_bar(
                 ui,

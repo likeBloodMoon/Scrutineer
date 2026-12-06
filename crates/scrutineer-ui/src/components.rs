@@ -586,6 +586,79 @@ pub fn debug_hud(
         });
 }
 
+/// Segmented tab bar: a recessed pill track with an elevated active segment.
+/// Gives top-level section tabs an intentional, cohesive desktop feel instead of loose bordered buttons.
+pub fn segmented_tabs<T: Copy + PartialEq>(
+    ui: &mut Ui,
+    p: &Palette,
+    options: &[(T, &str)],
+    active: &mut T,
+) -> bool {
+    let mut changed = false;
+    egui::Frame::NONE
+        .fill(p.bg_canvas)
+        .stroke(Stroke::new(1.0, p.border_subtle))
+        .corner_radius(CornerRadius::same(Radius::MD))
+        .inner_margin(Margin::same(3))
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 2.0;
+                for &(val, label) in options {
+                    let is_active = *active == val;
+                    let font = if is_active {
+                        FontId::new(TypeScale::BODY, semibold_family())
+                    } else {
+                        TypeScale::body()
+                    };
+                    let galley = ui.painter().layout_no_wrap(
+                        label.to_string(),
+                        font,
+                        if is_active {
+                            p.text_primary
+                        } else {
+                            p.text_secondary
+                        },
+                    );
+                    let pad = Vec2::new(12.0, 5.0);
+                    let size = Vec2::new(galley.size().x + pad.x * 2.0, 26.0);
+                    let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
+                    if is_active {
+                        ui.painter().rect_filled(
+                            rect,
+                            CornerRadius::same(Radius::SM),
+                            p.bg_elevated,
+                        );
+                        ui.painter().rect_stroke(
+                            rect,
+                            CornerRadius::same(Radius::SM),
+                            Stroke::new(1.0, p.border_strong),
+                            StrokeKind::Inside,
+                        );
+                    } else if resp.hovered() {
+                        ui.painter().rect_filled(
+                            rect,
+                            CornerRadius::same(Radius::SM),
+                            p.bg_surface,
+                        );
+                    }
+                    let text_pos = Pos2::new(
+                        rect.center().x - galley.size().x * 0.5,
+                        rect.center().y - galley.size().y * 0.5,
+                    );
+                    ui.painter().galley(text_pos, galley, p.text_primary);
+                    if resp.has_focus() {
+                        paint_focus_ring(ui, p, rect, CornerRadius::same(Radius::SM));
+                    }
+                    if resp.clicked() && !is_active {
+                        *active = val;
+                        changed = true;
+                    }
+                }
+            });
+        });
+    changed
+}
+
 /// Modern animated pill toggle switch (replaces raw checkboxes for settings & CSP toggles).
 pub fn toggle_switch(ui: &mut Ui, p: &Palette, on: &mut bool) -> Response {
     let desired_size = Vec2::new(38.0, 20.0);

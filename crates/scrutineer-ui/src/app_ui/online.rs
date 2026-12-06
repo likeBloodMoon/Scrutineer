@@ -8,7 +8,8 @@ use egui::{
 use scrutineer_online::check_missing_content;
 
 use crate::components::{
-    ButtonVariant, StatusKind, button, callout, empty_state, filter_chip, status_badge,
+    ButtonVariant, StatusKind, button, callout, empty_state, filter_chip, segmented_tabs,
+    status_badge,
 };
 use crate::fonts::semibold_family;
 use crate::theme::{Motion, Palette, Radius, Spacing, TypeScale};
@@ -56,6 +57,7 @@ pub struct OnlineUiState {
     pub hide_password: bool,
     pub ready_only: bool,
     pub direct_addr: String,
+    pub show_direct_add: bool,
     pub selected_key: Option<String>,
     pub last_inspected_key: Option<String>,
     pub selected_car_id: Option<String>,
@@ -63,9 +65,27 @@ pub struct OnlineUiState {
     pub password_input: String,
     pub show_all_cars: bool,
     pub show_all_players: bool,
+    /// Cached installed car/track ID sets rebuilt only when `data_generation` changes (zero per-frame HashSet allocs).
+    installed_gen: Option<u64>,
+    installed_cars: HashSet<String>,
+    installed_tracks: HashSet<String>,
     /// Cached `(server_index, missing_count)` rebuilt only when inputs change (zero per-frame scan over 9,000 servers).
     cache_key: Option<OnlineCacheKey>,
     filtered_rows: Vec<(usize, usize)>,
+}
+
+impl OnlineUiState {
+    fn sync_installed(&mut self, snap: &UiSnapshot<'_>) {
+        if self.installed_gen != Some(snap.data_generation) {
+            self.installed_cars.clear();
+            self.installed_cars
+                .extend(snap.cars.iter().map(|c| c.id.clone()));
+            self.installed_tracks.clear();
+            self.installed_tracks
+                .extend(snap.tracks.iter().map(|t| t.id.clone()));
+            self.installed_gen = Some(snap.data_generation);
+        }
+    }
 }
 
 impl ScrutineerUi {
@@ -78,28 +98,19 @@ impl ScrutineerUi {
     ) {
         self.last_visible_items = 0;
 
-        // Top bar: tabs + refresh + direct IP:port add
+        // Row 1: Segmented All / Favourites + Refresh + collapsible Direct IP
+        let all_lbl = format!("All ({})", snap.online_servers.len());
+        let fav_lbl = format!("★ Favourites ({})", snap.favorite_servers.len());
         ui.horizontal_wrapped(|ui| {
-            if filter_chip(
+            segmented_tabs(
                 ui,
                 p,
-                &format!("All ({})", snap.online_servers.len()),
-                self.online_ui.tab == OnlineTab::All,
-            )
-            .clicked()
-            {
-                self.online_ui.tab = OnlineTab::All;
-            }
-            if filter_chip(
-                ui,
-                p,
-                &format!("★ Favourites ({})", snap.favorite_servers.len()),
-                self.online_ui.tab == OnlineTab::Favourites,
-            )
-            .clicked()
-            {
-                self.online_ui.tab = OnlineTab::Favourites;
-            }
+                &[
+                    (OnlineTab::All, all_lbl.as_str()),
+                    (OnlineTab::Favourites, fav_lbl.as_str()),
+                ],
+                &mut self.online_ui.tab,
+            );
 
             if button(
                 ui,
@@ -108,7 +119,7 @@ impl ScrutineerUi {
                 if snap.online_loading {
                     "Refreshing…"
                 } else {
-                    "Refresh"
+                    "↻ Refresh"
                 },
                 !snap.online_loading,
                 false,
@@ -118,38 +129,72 @@ impl ScrutineerUi {
                 actions.push(UiAction::RefreshOnline);
             }
 
-            ui.separator();
-            ui.add(
-                egui::TextEdit::singleline(&mut self.online_ui.direct_addr)
-                    .desired_width(180.0)
-                    .hint_text("ip:http_port (e.g. 1.2.3.4:8081)"),
-            );
-            if button(
-                ui,
-                p,
-                ButtonVariant::Secondary,
-                "Add server",
-                !self.online_ui.direct_addr.trim().is_empty(),
-                false,
-            )
-            .clicked()
-            {
-                actions.push(UiAction::ProbeDirectServer(
-                    self.online_ui.direct_addr.trim().to_string(),
-                ));
-                self.online_ui.direct_addr.clear();
+            if filter_chip(ui, p, "+ Direct IP", self.online_ui.show_direct_add).clicked() {
+                self.online_ui.show_direct_add = !self.online_ui.show_direct_add;
             }
         });
 
+        if self.online_ui.show_direct_add {
+            ui.add_space(Spacing::XS);
+            ui.horizontal(|ui| {
+                let enter = ui
+                    .add(
+                        egui::TextEdit::singleline(&mut self.online_ui.direct_addr)
+                            .desired_width(220.0)
+                            .hint_text("ip:http_port (e.g. 1.2.3.4:8081)"),
+                    )
+                    .lost_focus()
+                    && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                if (enter
+                    || button(
+                        ui,
+                        p,
+                        ButtonVariant::Primary,
+                        "Add server",
+                        !self.online_ui.direct_addr.trim().is_empty(),
+                        false,
+                    )
+                    .clicked())
+                    && !self.online_ui.direct_addr.trim().is_empty()
+                {
+                    actions.push(UiAction::ProbeDirectServer(
+                        self.online_ui.direct_addr.trim().to_string(),
+                    ));
+                    self.online_ui.direct_addr.clear();
+                    self.online_ui.show_direct_add = false;
+                }
+            });
+        }
+
         ui.add_space(Spacing::SM);
 
-        // Search & filter chips
-        ui.horizontal_wrapped(|ui| {
+        // Row 2: Search + Sort dropdown
+        ui.horizontal(|ui| {
+            let search_w = (ui.available_width() - 144.0).clamp(160.0, 340.0);
             ui.add(
                 egui::TextEdit::singleline(&mut self.online_ui.query)
-                    .desired_width(240.0)
+                    .desired_width(search_w)
                     .hint_text("Search servers, tracks, cars…"),
             );
+            let sort_lbl = match self.online_ui.sort {
+                OnlineSort::Players => "Sort: Players",
+                OnlineSort::Ping => "Sort: Lowest ping",
+                OnlineSort::Name => "Sort: Name",
+            };
+            egui::ComboBox::from_id_salt("online_sort_combo")
+                .width(132.0)
+                .selected_text(sort_lbl)
+                .show_ui(ui, |ui| {
+                    ui.selectable_value(&mut self.online_ui.sort, OnlineSort::Players, "Players");
+                    ui.selectable_value(&mut self.online_ui.sort, OnlineSort::Ping, "Lowest ping");
+                    ui.selectable_value(&mut self.online_ui.sort, OnlineSort::Name, "Name");
+                });
+        });
+
+        ui.add_space(Spacing::XS);
+
+        // Row 3: Compact filter pills
+        ui.horizontal_wrapped(|ui| {
             if filter_chip(ui, p, "Hide empty", self.online_ui.hide_empty).clicked() {
                 self.online_ui.hide_empty = !self.online_ui.hide_empty;
             }
@@ -161,16 +206,6 @@ impl ScrutineerUi {
             }
             if filter_chip(ui, p, "Have all content", self.online_ui.ready_only).clicked() {
                 self.online_ui.ready_only = !self.online_ui.ready_only;
-            }
-            ui.separator();
-            for (s, lbl) in [
-                (OnlineSort::Players, "Players"),
-                (OnlineSort::Ping, "Lowest ping"),
-                (OnlineSort::Name, "Name"),
-            ] {
-                if filter_chip(ui, p, lbl, self.online_ui.sort == s).clicked() {
-                    self.online_ui.sort = s;
-                }
             }
         });
 
@@ -216,10 +251,10 @@ impl ScrutineerUi {
             hide_password: self.online_ui.hide_password,
             ready_only: self.online_ui.ready_only,
         };
+        self.online_ui.sync_installed(snap);
         if self.online_ui.cache_key.as_ref() != Some(&desired_key) {
-            let installed_cars: HashSet<&str> = snap.cars.iter().map(|c| c.id.as_str()).collect();
-            let installed_tracks: HashSet<&str> =
-                snap.tracks.iter().map(|t| t.id.as_str()).collect();
+            let installed_cars = &self.online_ui.installed_cars;
+            let installed_tracks = &self.online_ui.installed_tracks;
             let q = desired_key.query.trim().to_ascii_lowercase();
 
             self.online_ui.filtered_rows.clear();
@@ -329,9 +364,9 @@ impl ScrutineerUi {
         }
 
         let row_h = 62.0;
-        let ping_col_w = 56.0;
-        let right_col_w = 218.0;
-        let col_gap = Spacing::MD;
+        let ping_col_w = 50.0;
+        let right_col_w = 204.0;
+        let col_gap = Spacing::SM;
 
         // Subtle column header
         ui.horizontal(|ui| {
@@ -466,7 +501,7 @@ impl ScrutineerUi {
                         .truncate(),
                     );
 
-                    // Right: PW + Players + Status badge + Favourite (fixed width, never overlapped)
+                    // Right: PW + Players + Status badge + Per-server Refresh + Favourite
                     let right_rect = egui::Rect::from_min_size(
                         egui::Pos2::new(inner.right() - right_col_w, inner.top()),
                         Vec2::new(right_col_w, inner.height()),
@@ -476,7 +511,9 @@ impl ScrutineerUi {
                             .max_rect(right_rect)
                             .layout(Layout::right_to_left(Align::Center)),
                     );
-                    let mut star_clicked = false;
+                    right_ui.set_clip_rect(right_rect.intersect(ui.clip_rect()));
+                    right_ui.spacing_mut().item_spacing.x = 5.0;
+                    let mut row_btn_clicked = false;
                     if button(
                         &mut right_ui,
                         p,
@@ -485,10 +522,24 @@ impl ScrutineerUi {
                         true,
                         false,
                     )
+                    .on_hover_text("Toggle favourite")
                     .clicked()
                     {
-                        star_clicked = true;
+                        row_btn_clicked = true;
                         actions.push(UiAction::ToggleFavoriteServer(key.clone()));
+                    }
+
+                    if button(&mut right_ui, p, ButtonVariant::Subtle, "↻", true, false)
+                        .on_hover_text("Refresh this server")
+                        .clicked()
+                    {
+                        row_btn_clicked = true;
+                        self.online_ui.selected_key = Some(key.clone());
+                        self.online_ui.last_inspected_key = Some(key.clone());
+                        actions.push(UiAction::InspectServer {
+                            ip: srv.ip.clone(),
+                            cport: srv.cport,
+                        });
                     }
 
                     if missing_n == 0 {
@@ -498,7 +549,7 @@ impl ScrutineerUi {
                             &mut right_ui,
                             p,
                             StatusKind::Warning,
-                            &format!("Missing {missing_n}"),
+                            &format!("-{missing_n}"),
                         );
                     }
 
@@ -516,7 +567,7 @@ impl ScrutineerUi {
                         );
                     }
 
-                    if card_resp.clicked() && !star_clicked {
+                    if card_resp.clicked() && !row_btn_clicked {
                         self.online_ui.selected_key = Some(key);
                         self.online_ui.selected_car_id = None;
                         self.online_ui.show_all_cars = false;

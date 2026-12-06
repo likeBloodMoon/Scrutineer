@@ -13,8 +13,8 @@ use scrutineer_content::{
 
 use crate::components::{
     ButtonVariant, StatusKind, button, callout, debug_hud, empty_state, error_state, filter_chip,
-    paint_focus_ring, search_bar, sidebar_nav_item_with, skeleton_card, status_badge, status_bar,
-    toggle_switch,
+    paint_focus_ring, search_bar, segmented_tabs, sidebar_nav_item_with, skeleton_card,
+    status_badge, status_bar, toggle_switch,
 };
 use crate::copy::{txt, txtf};
 use crate::filters::{
@@ -674,17 +674,28 @@ impl ScrutineerUi {
                     .inner_margin(Margin::same(Spacing::LG as i8)),
             )
             .show(ctx, |ui| {
-                ui.label(
-                    RichText::new("SCRUTINEER")
-                        .font(FontId::new(TypeScale::SUBHEAD, semibold_family()))
-                        .color(p.text_primary),
-                );
-                ui.label(
-                    RichText::new("v0.1")
-                        .font(TypeScale::caption())
-                        .color(p.text_muted),
-                );
-                ui.add_space(Spacing::LG);
+                ui.horizontal(|ui| {
+                    let (bar_r, _) = ui.allocate_exact_size(Vec2::new(3.0, 28.0), Sense::hover());
+                    ui.painter()
+                        .rect_filled(bar_r, CornerRadius::same(2), p.accent_fill);
+                    ui.add_space(6.0);
+                    ui.vertical(|ui| {
+                        ui.spacing_mut().item_spacing.y = 0.0;
+                        ui.label(
+                            RichText::new("SCRUTINEER")
+                                .font(FontId::new(TypeScale::SUBHEAD, semibold_family()))
+                                .color(p.text_primary),
+                        );
+                        ui.label(
+                            RichText::new("AC Launcher · v0.1")
+                                .font(TypeScale::caption())
+                                .color(p.text_muted),
+                        );
+                    });
+                });
+                ui.add_space(Spacing::MD);
+                ui.separator();
+                ui.add_space(Spacing::SM);
 
                 // One indicator glides between items; painted under them via a placeholder.
                 let indicator_bg = ui.painter().add(egui::Shape::Noop);
@@ -786,12 +797,16 @@ impl ScrutineerUi {
             } else {
                 None
             };
-            let default_w = snap.detail_panel_width.unwrap_or(460.0).clamp(360.0, 720.0);
+            let max_panel_w = (ctx.screen_rect().width() * 0.44).clamp(380.0, 560.0);
+            let default_w = snap
+                .detail_panel_width
+                .unwrap_or(460.0)
+                .clamp(360.0, max_panel_w);
             let panel_resp = egui::SidePanel::right("library_detail_panel")
                 .resizable(true)
                 .default_width(default_w)
                 .min_width(360.0)
-                .max_width(720.0)
+                .max_width(max_panel_w)
                 .frame(
                     egui::Frame::NONE
                         .fill(p.bg_surface)

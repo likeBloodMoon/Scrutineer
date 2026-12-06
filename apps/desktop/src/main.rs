@@ -474,6 +474,21 @@ impl DesktopApp {
         if let Some(rx) = &self.details_rx {
             match rx.try_recv() {
                 Ok(details) => {
+                    // Also sync live ping & player count back into the server list row.
+                    if let Some(srv) = self
+                        .online_servers
+                        .iter_mut()
+                        .find(|s| s.key() == details.server_key)
+                    {
+                        if let Some(ms) = details.ping_ms {
+                            srv.ping_ms = Some(ms);
+                        }
+                        if !details.slots.is_empty() {
+                            srv.clients =
+                                details.slots.iter().filter(|s| s.connected).count() as u32;
+                            srv.max_clients = details.slots.len() as u32;
+                        }
+                    }
                     self.server_details = Some(details);
                     self.server_details_loading = false;
                     self.details_rx = None;
