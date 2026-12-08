@@ -524,7 +524,7 @@ pub fn list_replays(docs_dir: &Path) -> Vec<ReplayEntry> {
             size_bytes,
         });
     }
-    out.sort_unstable_by(|a, b| b.size_bytes.cmp(&a.size_bytes));
+    out.sort_unstable_by_key(|e| std::cmp::Reverse(e.size_bytes));
     out
 }
 

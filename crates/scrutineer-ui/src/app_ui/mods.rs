@@ -625,20 +625,13 @@ impl ScrutineerUi {
                 }
             }
             if desired_key.sort == ModSort::Largest {
-                self.mods_ui.cached_rows.sort_unstable_by(|a, b| {
-                    let key_a = match a.0 {
-                        ModKind::Car => format!("car:{}", snap.cars[a.1].id),
-                        ModKind::Track => format!("track:{}", snap.tracks[a.1].id),
+                self.mods_ui.cached_rows.sort_by_cached_key(|&(kind, idx)| {
+                    let key = match kind {
+                        ModKind::Car => format!("car:{}", snap.cars[idx].id),
+                        ModKind::Track => format!("track:{}", snap.tracks[idx].id),
                         _ => String::new(),
                     };
-                    let key_b = match b.0 {
-                        ModKind::Car => format!("car:{}", snap.cars[b.1].id),
-                        ModKind::Track => format!("track:{}", snap.tracks[b.1].id),
-                        _ => String::new(),
-                    };
-                    let sa = snap.mod_sizes.get(&key_a).copied().unwrap_or(0);
-                    let sb = snap.mod_sizes.get(&key_b).copied().unwrap_or(0);
-                    sb.cmp(&sa)
+                    std::cmp::Reverse(snap.mod_sizes.get(&key).copied().unwrap_or(0))
                 });
             }
             self.mods_ui.cache_key = Some(desired_key);

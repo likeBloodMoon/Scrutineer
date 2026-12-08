@@ -345,13 +345,11 @@ impl ScrutineerUi {
                     });
                 }
                 OnlineSort::Name => {
-                    self.online_ui.filtered_rows.sort_unstable_by(|a, b| {
-                        let sa = &snap.online_servers[a.0];
-                        let sb = &snap.online_servers[b.0];
-                        sa.name
-                            .to_ascii_lowercase()
-                            .cmp(&sb.name.to_ascii_lowercase())
-                    });
+                    self.online_ui
+                        .filtered_rows
+                        .sort_by_cached_key(|&(idx, _)| {
+                            snap.online_servers[idx].name.to_ascii_lowercase()
+                        });
                 }
             }
             self.online_ui.cache_key = Some(desired_key);
