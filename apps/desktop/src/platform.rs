@@ -182,7 +182,7 @@ pub fn pick_folder_dialog(initial: Option<&Path>) -> Option<PathBuf> {
                     return None;
                 }
                 let picked = String::from_utf8_lossy(&out.stdout).trim().to_string();
-                return (!picked.is_empty()).then(|| PathBuf::from(picked));
+                (!picked.is_empty()).then(|| PathBuf::from(picked))
             }
             Err(_) => {
                 // Fall back to KDE's `kdialog` (default on SteamOS / Steam Deck & KDE Plasma).
