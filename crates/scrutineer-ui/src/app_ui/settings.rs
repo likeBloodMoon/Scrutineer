@@ -196,6 +196,74 @@ impl ScrutineerUi {
                 self.settings_ui.confirm_clear_caches = true;
             }
         });
+        ui.add_space(Spacing::MD);
+
+        settings_card(ui, p, "Updates & About", |ui| {
+            let current = env!("CARGO_PKG_VERSION");
+            ui.horizontal_wrapped(|ui| {
+                ui.label(
+                    RichText::new(format!("Scrutineer v{current}"))
+                        .font(FontId::new(TypeScale::BODY, semibold_family()))
+                        .color(p.text_primary),
+                );
+                match snap.update_status {
+                    UpdateStatus::Idle => {}
+                    UpdateStatus::Checking => {
+                        status_badge(ui, p, StatusKind::Info, "Checking…");
+                    }
+                    UpdateStatus::UpToDate => {
+                        status_badge(ui, p, StatusKind::Success, "Up to date");
+                    }
+                    UpdateStatus::Available { version, .. } => {
+                        status_badge(ui, p, StatusKind::Warning, &format!("v{version} available"));
+                    }
+                    UpdateStatus::Error(_) => {
+                        status_badge(ui, p, StatusKind::Warning, "Check failed");
+                    }
+                }
+            });
+            if let UpdateStatus::Error(msg) = snap.update_status {
+                ui.add_space(4.0);
+                ui.label(
+                    RichText::new(msg)
+                        .font(TypeScale::caption())
+                        .color(p.text_muted),
+                );
+            }
+            ui.add_space(Spacing::SM);
+            ui.horizontal_wrapped(|ui| {
+                let checking = matches!(snap.update_status, UpdateStatus::Checking);
+                if button(
+                    ui,
+                    p,
+                    ButtonVariant::Secondary,
+                    if checking {
+                        "Checking…"
+                    } else {
+                        "Check for updates"
+                    },
+                    !checking,
+                    false,
+                )
+                .clicked()
+                {
+                    actions.push(UiAction::CheckForUpdates);
+                }
+                if let UpdateStatus::Available { version, url } = snap.update_status
+                    && button(
+                        ui,
+                        p,
+                        ButtonVariant::Primary,
+                        &format!("Download v{version} ↗"),
+                        true,
+                        false,
+                    )
+                    .clicked()
+                {
+                    actions.push(UiAction::OpenUrl(url.clone()));
+                }
+            });
+        });
     }
 
     fn show_settings_video_audio(

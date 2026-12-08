@@ -566,6 +566,20 @@ pub fn status_bar(
     game_version: &str,
     platform: &str,
 ) {
+    let _ = status_bar_with_update(ui, p, job_text, progress, game_version, platform, None);
+}
+
+/// Bottom status bar with an optional clickable `"Update vX.Y.Z ↗"` action. Returns `true` if clicked.
+pub fn status_bar_with_update(
+    ui: &mut Ui,
+    p: &Palette,
+    job_text: &str,
+    progress: Option<f32>,
+    game_version: &str,
+    platform: &str,
+    update_version: Option<&str>,
+) -> bool {
+    let mut update_clicked = false;
     ui.horizontal(|ui| {
         ui.label(
             RichText::new(job_text)
@@ -591,8 +605,23 @@ pub fn status_bar(
                     .font(TypeScale::mono_caption())
                     .color(p.text_secondary),
             );
+            if let Some(ver) = update_version {
+                ui.label(RichText::new("·").color(p.text_muted));
+                let link = ui.add(
+                    egui::Button::new(
+                        RichText::new(format!("Update v{ver} ↗"))
+                            .font(TypeScale::mono_caption())
+                            .color(p.accent_text),
+                    )
+                    .frame(false),
+                );
+                if link.clicked() {
+                    update_clicked = true;
+                }
+            }
         });
     });
+    update_clicked
 }
 
 pub fn debug_hud(

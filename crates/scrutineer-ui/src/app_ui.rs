@@ -14,7 +14,7 @@ use scrutineer_content::{
 use crate::components::{
     ButtonVariant, StatusKind, button, callout, debug_hud, empty_state, error_state, filter_chip,
     paint_focus_ring, search_bar, segmented_tabs, sidebar_nav_item_with, skeleton_card,
-    status_badge, status_bar, toggle_switch,
+    status_badge, status_bar_with_update, toggle_switch,
 };
 use crate::copy::{txt, txtf};
 use crate::filters::{
@@ -218,6 +218,22 @@ pub enum UiAction {
     },
     /// Permanently delete a disabled AC EVO `.kspkg` file.
     DeleteDisabledEvoMod(String),
+    /// Check GitHub Releases in the background for a newer version of Scrutineer.
+    CheckForUpdates,
+}
+
+/// Non-blocking GitHub Releases update-check state, owned by the host.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum UpdateStatus {
+    #[default]
+    Idle,
+    Checking,
+    UpToDate,
+    Available {
+        version: String,
+        url: String,
+    },
+    Error(String),
 }
 
 /// State of the Quick Drive game process, owned by the host.
@@ -325,6 +341,8 @@ pub struct UiSnapshot<'a> {
     pub setups: &'a [SetupEntry],
     /// Extracted dominant livery accent colors per thumbnail path (for ambient hero glow).
     pub thumb_accents: &'a HashMap<PathBuf, Color32>,
+    /// GitHub Releases update-check status.
+    pub update_status: &'a UpdateStatus,
 }
 
 /// Pure UI state machine — performs zero disk or network I/O.
@@ -676,14 +694,22 @@ impl ScrutineerUi {
                 } else {
                     txt("status-idle").to_string()
                 };
-                status_bar(
+                let update_ver = match snap.update_status {
+                    UpdateStatus::Available { version, .. } => Some(version.as_str()),
+                    _ => None,
+                };
+                if status_bar_with_update(
                     ui,
                     &p,
                     &job_text,
                     snap.scanning.then_some(0.5),
                     "AC1",
                     snap.platform_label,
-                );
+                    update_ver,
+                ) && let UpdateStatus::Available { url, .. } = snap.update_status
+                {
+                    actions.push(UiAction::OpenUrl(url.clone()));
+                }
             });
 
         // Left sidebar (6 sections)
@@ -1701,6 +1727,7 @@ mod tests {
                 replays: &[],
                 setups: &[],
                 thumb_accents: &HashMap::new(),
+                update_status: &UpdateStatus::Idle,
             };
             let mut actions = Vec::new();
             let _ = self.ctx.run(egui::RawInput::default(), |ctx| {
@@ -1825,6 +1852,7 @@ mod tests {
             replays: &[],
             setups: &[],
             thumb_accents: &HashMap::new(),
+            update_status: &UpdateStatus::Idle,
         };
         let raw = egui::RawInput {
             events: vec![

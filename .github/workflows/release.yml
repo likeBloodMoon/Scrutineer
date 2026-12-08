@@ -44,10 +44,50 @@ jobs:
         if: runner.os == 'Linux'
         run: tar -czf ${{ matrix.artifact }} -C target/release scrutineer -C ../.. README.md LICENSE-MIT LICENSE-APACHE
 
+      - name: Package Linux AppImage
+        if: runner.os == 'Linux'
+        run: |
+          mkdir -p AppDir/usr/bin
+          cp target/release/scrutineer AppDir/usr/bin/scrutineer
+          cat > AppDir/AppRun <<'EOF'
+          #!/bin/sh
+          HERE="$(dirname "$(readlink -f "${0}")")"
+          exec "${HERE}/usr/bin/scrutineer" "$@"
+          EOF
+          chmod +x AppDir/AppRun
+          cat > AppDir/scrutineer.desktop <<'EOF'
+          [Desktop Entry]
+          Type=Application
+          Name=Scrutineer
+          Comment=Fast, native launcher and mod manager for Assetto Corsa
+          Exec=scrutineer
+          Icon=scrutineer
+          Categories=Game;Utility;
+          Terminal=false
+          EOF
+          cat > AppDir/scrutineer.svg <<'EOF'
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256">
+            <rect width="256" height="256" rx="48" fill="#121418"/>
+            <path d="M56 172a76 76 0 1 1 144 0" fill="none" stroke="#e63946" stroke-width="18" stroke-linecap="round"/>
+            <line x1="128" y1="148" x2="174" y2="96" stroke="#f8fafc" stroke-width="14" stroke-linecap="round"/>
+            <circle cx="128" cy="148" r="14" fill="#f8fafc"/>
+          </svg>
+          EOF
+          curl -fsSL -o appimagetool https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage
+          chmod +x appimagetool
+          ARCH=x86_64 ./appimagetool --appimage-extract-and-run AppDir scrutineer-linux-x86_64.AppImage
+
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.artifact }}
           path: ${{ matrix.artifact }}
+
+      - name: Upload Linux AppImage
+        if: runner.os == 'Linux'
+        uses: actions/upload-artifact@v4
+        with:
+          name: scrutineer-linux-x86_64.AppImage
+          path: scrutineer-linux-x86_64.AppImage
 
   publish:
     needs: build

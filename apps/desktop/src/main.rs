@@ -4,6 +4,7 @@ mod laps;
 mod platform;
 mod state;
 mod thumbs;
+mod updater;
 mod watcher;
 
 use std::collections::HashMap;
@@ -23,7 +24,8 @@ use scrutineer_launch::{
 use scrutineer_online::{OnlineFetchResult, ServerInfo, ServerLiveDetails};
 use scrutineer_paths::AcPaths;
 use scrutineer_ui::{
-    DriveStatus, Preferences, ScrutineerUi, ThemeMode, UiAction, UiSnapshot, install_fonts,
+    DriveStatus, Preferences, ScrutineerUi, ThemeMode, UiAction, UiSnapshot, UpdateStatus,
+    install_fonts,
 };
 
 use crate::laps::{BestLapMap, LapStore};
@@ -63,6 +65,7 @@ struct GameInfoReport {
     ac_settings: AcGameSettings,
     replays: Vec<ReplayEntry>,
     setups: Vec<SetupEntry>,
+    proton_label: Option<String>,
 }
 
 enum OnlineJobResult {
@@ -161,6 +164,9 @@ struct DesktopApp {
     setups: Vec<SetupEntry>,
     browse_rx: Option<Receiver<PathBuf>>,
     applied_titlebar_theme: Option<ThemeMode>,
+    platform_label: String,
+    update_status: UpdateStatus,
+    update_rx: Option<Receiver<(bool, updater::UpdateCheckOutcome)>>,
 }
 
 impl DesktopApp {
@@ -250,8 +256,16 @@ impl DesktopApp {
             setups: Vec::new(),
             browse_rx: None,
             applied_titlebar_theme: None,
+            platform_label: if cfg!(windows) {
+                "Windows".to_string()
+            } else {
+                "Linux (Proton)".to_string()
+            },
+            update_status: UpdateStatus::Idle,
+            update_rx: None,
         };
         app.refresh_game_info(&ctx);
+        app.start_update_check(&ctx, false);
         let prefs = app.saved_preferences();
         app.ui.apply_preferences(&ctx, prefs);
 
@@ -292,6 +306,9 @@ impl DesktopApp {
                 ),
                 None => (Vec::new(), Vec::new()),
             };
+            let proton_label = install_dir
+                .as_deref()
+                .and_then(scrutineer_launch::detect_active_proton_label);
             let _ = tx.send(GameInfoReport {
                 weathers,
                 features,
@@ -299,6 +316,7 @@ impl DesktopApp {
                 ac_settings,
                 replays,
                 setups,
+                proton_label,
             });
             ctx_clone.request_repaint();
         });
@@ -318,6 +336,9 @@ impl DesktopApp {
                 self.ac_settings = info.ac_settings;
                 self.replays = info.replays;
                 self.setups = info.setups;
+                if let Some(proton) = info.proton_label {
+                    self.platform_label = format!("Linux · {proton}");
+                }
                 self.state_generation += 1;
                 self.game_info_rx = None;
             }
@@ -833,6 +854,57 @@ impl DesktopApp {
         }
     }
 
+    fn start_update_check(&mut self, ctx: &egui::Context, user_initiated: bool) {
+        if self.update_rx.is_some() {
+            return;
+        }
+        if user_initiated {
+            self.update_status = UpdateStatus::Checking;
+        }
+        let (tx, rx) = mpsc::channel();
+        let ctx_clone = ctx.clone();
+        self.update_rx = Some(rx);
+        thread::spawn(move || {
+            let outcome = updater::check_latest_release();
+            let _ = tx.send((user_initiated, outcome));
+            ctx_clone.request_repaint();
+        });
+    }
+
+    fn poll_update_check(&mut self) {
+        let Some(rx) = &self.update_rx else {
+            return;
+        };
+        match rx.try_recv() {
+            Ok((user_initiated, outcome)) => {
+                self.update_rx = None;
+                self.update_status = match outcome {
+                    updater::UpdateCheckOutcome::Available { version, url } => {
+                        UpdateStatus::Available { version, url }
+                    }
+                    updater::UpdateCheckOutcome::UpToDate => {
+                        if user_initiated {
+                            UpdateStatus::UpToDate
+                        } else {
+                            UpdateStatus::Idle
+                        }
+                    }
+                    updater::UpdateCheckOutcome::Unavailable(msg) => {
+                        if user_initiated {
+                            UpdateStatus::Error(msg)
+                        } else {
+                            UpdateStatus::Idle
+                        }
+                    }
+                };
+            }
+            Err(TryRecvError::Disconnected) => {
+                self.update_rx = None;
+            }
+            Err(TryRecvError::Empty) => {}
+        }
+    }
+
     fn handle_actions(&mut self, ctx: &egui::Context, actions: Vec<UiAction>) {
         for action in actions {
             match action {
@@ -1172,6 +1244,9 @@ impl DesktopApp {
                         }
                     }
                 }
+                UiAction::CheckForUpdates => {
+                    self.start_update_check(ctx, true);
+                }
             }
         }
     }
@@ -1186,6 +1261,7 @@ impl eframe::App for DesktopApp {
         self.poll_mod_job(ctx);
         self.poll_online();
         self.poll_browse_path(ctx);
+        self.poll_update_check();
         for (path, color) in self.thumbs.poll(ctx) {
             self.thumb_accents.insert(path, color);
         }
@@ -1239,11 +1315,7 @@ impl eframe::App for DesktopApp {
             self.applied_zoom = Some(self.ui.ui_scale);
         }
 
-        let platform_label = if cfg!(windows) {
-            "Windows"
-        } else {
-            "Linux (Proton)"
-        };
+        let platform_label = self.platform_label.as_str();
 
         let smart_lists: Vec<(String, String)> = self
             .user_state
@@ -1304,6 +1376,7 @@ impl eframe::App for DesktopApp {
             replays: &self.replays,
             setups: &self.setups,
             thumb_accents: &self.thumb_accents,
+            update_status: &self.update_status,
         };
 
         let actions = self

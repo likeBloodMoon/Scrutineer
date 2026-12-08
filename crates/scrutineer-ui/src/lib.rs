@@ -15,7 +15,7 @@ pub mod specs;
 pub mod theme;
 
 pub use app_ui::{
-    DriveStatus, LibraryTab, Preferences, ScrutineerUi, Section, UiAction, UiSnapshot,
+    DriveStatus, LibraryTab, Preferences, ScrutineerUi, Section, UiAction, UiSnapshot, UpdateStatus,
 };
 pub use copy::{txt, txtf};
 pub use fonts::{install_fonts, semibold_family};

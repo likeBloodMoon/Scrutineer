@@ -334,6 +334,7 @@ impl eframe::App for ShotApp {
             replays: &[],
             setups: &[],
             thumb_accents: &HashMap::new(),
+            update_status: &scrutineer_ui::UpdateStatus::Idle,
         };
 
         let _ = self.ui.update(ctx, &snap, |path| {

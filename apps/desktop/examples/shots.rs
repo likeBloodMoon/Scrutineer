@@ -666,6 +666,7 @@ impl eframe::App for ShotApp {
             replays: &w.replays,
             setups: &w.setups,
             thumb_accents: &self.thumb_accents,
+            update_status: &scrutineer_ui::UpdateStatus::Idle,
         };
         // Actions (launch, favourites, …) are ignored: shots never touch the game or state.
         let _ = self
