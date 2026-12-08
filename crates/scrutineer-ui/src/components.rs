@@ -107,25 +107,52 @@ pub fn search_bar(
     width: f32,
 ) -> bool {
     let mut changed = false;
-    ui.horizontal(|ui| {
-        let resp = ui.add(
-            egui::TextEdit::singleline(query)
-                .id(id)
-                .desired_width(width)
-                .margin(Margin::symmetric(10, 6))
-                .font(TypeScale::body())
-                .hint_text(RichText::new(placeholder).color(p.text_muted)),
-        );
-        if resp.has_focus() {
-            paint_focus_ring(ui, p, resp.rect, CornerRadius::same(Radius::MD));
-        }
-        changed |= resp.changed();
+    let resp = ui.add(
+        egui::TextEdit::singleline(query)
+            .id(id)
+            .desired_width(width)
+            .margin(Margin {
+                left: 10,
+                right: 28,
+                top: 6,
+                bottom: 6,
+            })
+            .font(TypeScale::body())
+            .hint_text(RichText::new(placeholder).color(p.text_muted)),
+    );
+    if resp.has_focus() {
+        paint_focus_ring(ui, p, resp.rect, CornerRadius::same(Radius::MD));
+    }
+    changed |= resp.changed();
 
-        if !query.is_empty() && button(ui, p, ButtonVariant::Subtle, "×", true, false).clicked() {
+    // Overlay the clear `×` button inside the reserved right padding so toggling it never shifts layout.
+    if !query.is_empty() {
+        let clear_rect = Rect::from_center_size(
+            Pos2::new(resp.rect.right() - 14.0, resp.rect.center().y),
+            Vec2::new(22.0, (resp.rect.height() - 4.0).max(18.0)),
+        );
+        let clear_resp = ui.interact(clear_rect, id.with("clear"), Sense::click());
+        let color = if clear_resp.hovered() {
+            p.text_primary
+        } else {
+            p.text_muted
+        };
+        if clear_resp.hovered() {
+            ui.painter()
+                .rect_filled(clear_rect, CornerRadius::same(Radius::SM), p.bg_elevated);
+        }
+        ui.painter().text(
+            clear_rect.center(),
+            Align2::CENTER_CENTER,
+            "×",
+            FontId::new(TypeScale::BODY, semibold_family()),
+            color,
+        );
+        if clear_resp.clicked() {
             query.clear();
             changed = true;
         }
-    });
+    }
     changed
 }
 
@@ -630,6 +657,9 @@ pub fn segmented_tabs<T: Copy + PartialEq>(
                 let pill_rim = ui.painter().add(egui::Shape::Noop);
                 let mut active_rect = None;
 
+                let avail_w = ui.available_width();
+                let mut galleys = Vec::with_capacity(options.len());
+                let mut text_total = 0.0_f32;
                 for &(val, label) in options {
                     let is_active = *active == val;
                     let font = if is_active {
@@ -646,8 +676,19 @@ pub fn segmented_tabs<T: Copy + PartialEq>(
                             p.text_secondary
                         },
                     );
-                    let pad = Vec2::new(12.0, 5.0);
-                    let size = Vec2::new(galley.size().x + pad.x * 2.0, 26.0);
+                    text_total += galley.size().x;
+                    galleys.push((val, is_active, galley));
+                }
+                let gaps = 2.0 * options.len().saturating_sub(1) as f32;
+                let natural_w = text_total + gaps + (options.len() as f32) * 24.0;
+                let pad_x = if natural_w > avail_w && !options.is_empty() {
+                    ((avail_w - text_total - gaps) / (options.len() as f32 * 2.0)).clamp(5.0, 12.0)
+                } else {
+                    12.0
+                };
+
+                for (val, is_active, galley) in galleys {
+                    let size = Vec2::new(galley.size().x + pad_x * 2.0, 26.0);
                     let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
                     if is_active {
                         active_rect = Some(rect);

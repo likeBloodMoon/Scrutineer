@@ -133,3 +133,21 @@ pub fn paint_chevron(painter: &Painter, c: Pos2, size: f32, open_t: f32, color: 
     ];
     painter.add(egui::Shape::line(pts, Stroke::new(1.5, color)));
 }
+
+/// Paint a crisp 12×12 padlock icon centered at `c` (for password-protected servers).
+pub fn paint_lock(painter: &Painter, c: Pos2, color: Color32) {
+    let s = Stroke::new(1.3, color);
+    // Lock body
+    let body = Rect::from_center_size(Pos2::new(c.x, c.y + 2.2), Vec2::new(8.5, 6.2));
+    painter.rect_stroke(body, CornerRadius::same(2), s, StrokeKind::Inside);
+    // Shackle arch above body
+    let shackle: Vec<Pos2> = (0..=8)
+        .map(|i| {
+            let a = std::f32::consts::PI * (i as f32 / 8.0);
+            Pos2::new(c.x - a.cos() * 2.5, c.y - 1.0 - a.sin() * 3.0)
+        })
+        .collect();
+    painter.add(egui::Shape::line(shackle, s));
+    // Keyhole dot
+    painter.circle_filled(body.center(), 1.0, color);
+}

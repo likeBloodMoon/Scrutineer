@@ -294,6 +294,11 @@ fn decode_thumbnail_cached(path: &Path, disk_dir: Option<&Path>) -> Option<Color
     }
 
     let rgba = resized.to_rgba8();
+    // Skip completely transparent outline/map PNGs (common with CM's auto-generated outline_cropped.png)
+    // so the UI falls back to preview or a clean "No map" label instead of an empty grey box.
+    if is_png && !rgba.pixels().any(|px| px[3] > 16) {
+        return None;
+    }
     let size = [rgba.width() as usize, rgba.height() as usize];
     Some(ColorImage::from_rgba_unmultiplied(size, rgba.as_raw()))
 }

@@ -242,7 +242,7 @@ impl ScrutineerUi {
                         }
                     }
                     if matched.is_none() {
-                        status_badge(ui, p, StatusKind::Info, "Custom");
+                        let _ = filter_chip(ui, p, "Custom", true);
                     }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         let open_t = motion::spring(

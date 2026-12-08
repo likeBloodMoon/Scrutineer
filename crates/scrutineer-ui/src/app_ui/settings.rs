@@ -17,6 +17,7 @@ pub enum SettingsTab {
 pub(super) struct SettingsUiState {
     pub csp_search: String,
     pub csp_selected_file: Option<String>,
+    pub confirm_clear_caches: bool,
 }
 
 impl ScrutineerUi {
@@ -87,10 +88,15 @@ impl ScrutineerUi {
         actions: &mut Vec<UiAction>,
     ) {
         settings_card(ui, p, "Assetto Corsa Folder", |ui| {
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
+                let input_w = (ui.available_width() - 230.0).clamp(220.0, 420.0);
                 ui.add(
-                    egui::TextEdit::singleline(&mut self.settings_path_input).desired_width(420.0),
+                    egui::TextEdit::singleline(&mut self.settings_path_input)
+                        .desired_width(input_w),
                 );
+                if button(ui, p, ButtonVariant::Secondary, "Browse…", true, false).clicked() {
+                    actions.push(UiAction::BrowseAcPath);
+                }
                 if button(ui, p, ButtonVariant::Primary, "Save & Rescan", true, false).clicked() {
                     actions.push(UiAction::SetAcPath(self.settings_path_input.clone()));
                 }
@@ -153,7 +159,31 @@ impl ScrutineerUi {
                 .color(p.text_secondary),
             );
             ui.add_space(Spacing::SM);
-            if button(
+            if self.settings_ui.confirm_clear_caches {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(
+                        RichText::new("Clear thumbnail & scan caches and rescan now?")
+                            .font(TypeScale::body())
+                            .color(p.status_warning),
+                    );
+                    if button(
+                        ui,
+                        p,
+                        ButtonVariant::Destructive,
+                        "Yes, clear & rescan",
+                        true,
+                        false,
+                    )
+                    .clicked()
+                    {
+                        self.settings_ui.confirm_clear_caches = false;
+                        actions.push(UiAction::ClearCaches);
+                    }
+                    if button(ui, p, ButtonVariant::Secondary, "Cancel", true, false).clicked() {
+                        self.settings_ui.confirm_clear_caches = false;
+                    }
+                });
+            } else if button(
                 ui,
                 p,
                 ButtonVariant::Secondary,
@@ -163,7 +193,7 @@ impl ScrutineerUi {
             )
             .clicked()
             {
-                actions.push(UiAction::ClearCaches);
+                self.settings_ui.confirm_clear_caches = true;
             }
         });
     }

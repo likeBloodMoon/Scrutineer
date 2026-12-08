@@ -1,8 +1,20 @@
+fn is_placeholder_spec(raw: &str) -> bool {
+    let t = raw.trim();
+    if t.is_empty() {
+        return true;
+    }
+    let lower = t.to_ascii_lowercase();
+    if matches!(lower.as_str(), "n/a" | "na" | "none" | "unknown" | "tbd") {
+        return true;
+    }
+    !t.chars().any(|c| c.is_alphanumeric())
+}
+
 /// Normalize car spec values from `ui_car.json` into consistent, readable units
 /// (e.g. `"570 bhp"`, `"1,250 kg"`, `"2.19 kg/hp"`, `"480 Nm"`, `"310 km/h"`).
 pub fn normalize_bhp(raw: &str) -> Option<String> {
     let raw = raw.trim();
-    if raw.is_empty() {
+    if is_placeholder_spec(raw) {
         return None;
     }
     if let Some(n) = extract_number(raw) {
@@ -14,7 +26,7 @@ pub fn normalize_bhp(raw: &str) -> Option<String> {
 
 pub fn normalize_torque(raw: &str) -> Option<String> {
     let raw = raw.trim();
-    if raw.is_empty() {
+    if is_placeholder_spec(raw) {
         return None;
     }
     if let Some(n) = extract_number(raw) {
@@ -26,7 +38,7 @@ pub fn normalize_torque(raw: &str) -> Option<String> {
 
 pub fn normalize_weight(raw: &str) -> Option<String> {
     let raw = raw.trim();
-    if raw.is_empty() {
+    if is_placeholder_spec(raw) {
         return None;
     }
     if let Some(n) = extract_number(raw) {
@@ -38,7 +50,7 @@ pub fn normalize_weight(raw: &str) -> Option<String> {
 
 pub fn normalize_topspeed(raw: &str) -> Option<String> {
     let raw = raw.trim();
-    if raw.is_empty() {
+    if is_placeholder_spec(raw) {
         return None;
     }
     if let Some(n) = extract_number(raw) {
@@ -52,7 +64,7 @@ pub fn normalize_topspeed(raw: &str) -> Option<String> {
 
 pub fn normalize_pwratio(raw: &str) -> Option<String> {
     let raw = raw.trim();
-    if raw.is_empty() {
+    if is_placeholder_spec(raw) {
         return None;
     }
     if let Some(n) = extract_number(raw) {
@@ -64,7 +76,7 @@ pub fn normalize_pwratio(raw: &str) -> Option<String> {
 
 pub fn normalize_accel(raw: &str) -> Option<String> {
     let raw = raw.trim();
-    if raw.is_empty() {
+    if is_placeholder_spec(raw) {
         return None;
     }
     if let Some(n) = extract_number(raw) {
@@ -126,5 +138,9 @@ mod tests {
             Some("3.4 s (0–100)")
         );
         assert_eq!(normalize_bhp("  "), None);
+        assert_eq!(normalize_accel("---"), None);
+        assert_eq!(normalize_accel("--"), None);
+        assert_eq!(normalize_topspeed("N/A"), None);
+        assert_eq!(normalize_torque("?"), None);
     }
 }

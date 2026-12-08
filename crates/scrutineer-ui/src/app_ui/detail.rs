@@ -262,7 +262,7 @@ impl ScrutineerUi {
             ("Torque", crate::specs::normalize_torque(&car.specs.torque)),
             ("Weight", crate::specs::normalize_weight(&car.specs.weight)),
             (
-                "Power / weight",
+                "Weight / power",
                 crate::specs::normalize_pwratio(&car.specs.pwratio),
             ),
             (
@@ -592,13 +592,9 @@ impl ScrutineerUi {
             }
         }
 
-        // Single-layout tracks get no layout tiles, so show their map on its own.
-        let map_path = track
-            .layouts
-            .is_empty()
-            .then_some(track.outline.as_deref())
-            .flatten();
-        if let Some(map_tex) = map_path.and_then(&mut *get_thumb) {
+        // Single-layout tracks get no layout tiles, so show their map (or a compact note).
+        if track.layouts.is_empty() {
+            let map_tex = track.outline.as_deref().and_then(&mut *get_thumb);
             ui.add_space(Spacing::MD);
             ui.label(
                 RichText::new("Track map")
@@ -606,18 +602,31 @@ impl ScrutineerUi {
                     .color(p.text_primary),
             );
             ui.add_space(Spacing::SM);
-            let w = ui.available_width();
-            let (rect, _) =
-                ui.allocate_exact_size(Vec2::new(w, (w * 0.45).round()), Sense::hover());
-            paint_outline(
-                ui,
-                p,
-                rect,
-                CornerRadius::same(Radius::LG),
-                &map_tex,
-                p.text_primary,
-                Spacing::LG,
-            );
+            if let Some(map_tex) = map_tex {
+                let w = ui.available_width();
+                let (rect, _) =
+                    ui.allocate_exact_size(Vec2::new(w, (w * 0.45).round()), Sense::hover());
+                let tint = if self.theme_mode == ThemeMode::Light {
+                    Color32::from_rgb(0x0B, 0x10, 0x1B)
+                } else {
+                    p.text_primary
+                };
+                paint_outline(
+                    ui,
+                    p,
+                    rect,
+                    CornerRadius::same(Radius::LG),
+                    &map_tex,
+                    tint,
+                    Spacing::LG,
+                );
+            } else {
+                ui.label(
+                    RichText::new("No track map available for this track.")
+                        .font(TypeScale::caption())
+                        .color(p.text_muted),
+                );
+            }
         }
 
         let length_raw = active_layout

@@ -162,7 +162,7 @@ impl ScrutineerUi {
                 .copied()
                 .sum::<u64>();
 
-        // Header & Sub-view tabs (Level 2)
+        // Header & Sub-view tabs (Level 2) — wrap disk usage cleanly below tabs on narrow windows
         let inst_lbl = format!("Installed ({installed_mods_count})");
         let dis_lbl = format!("Disabled ({disabled_count})");
         let q_lbl = format!("Queue ({queue_count})");
@@ -180,14 +180,12 @@ impl ScrutineerUi {
                 &mut self.mods_ui.tab,
             );
             if total_mod_bytes > 0 {
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    mod_kind_pill(
-                        ui,
-                        p,
-                        &format!("{} on disk", format_bytes(total_mod_bytes)),
-                        false,
-                    );
-                });
+                mod_kind_pill(
+                    ui,
+                    p,
+                    &format!("{} on disk", format_bytes(total_mod_bytes)),
+                    false,
+                );
             }
         });
 
@@ -797,42 +795,45 @@ impl ScrutineerUi {
                         ModKind::Track => format!("track:{}", row.id),
                         _ => row.id.to_string(),
                     };
+                    // Line 1: Full truncated mod title so long names never push size badges off-screen.
+                    mid_ui.add(
+                        egui::Label::new(
+                            RichText::new(row.name)
+                                .font(FontId::new(TypeScale::BODY, semibold_family()))
+                                .color(p.text_primary),
+                        )
+                        .truncate(),
+                    );
+                    mid_ui.add_space(4.0);
+                    // Line 2: Fixed pills (type + disk size) first so size is never clipped, then metadata.
                     mid_ui.horizontal(|ui| {
-                        ui.add(
-                            egui::Label::new(
-                                RichText::new(row.name)
-                                    .font(FontId::new(TypeScale::BODY, semibold_family()))
-                                    .color(p.text_primary),
-                            )
-                            .truncate(),
-                        );
+                        ui.spacing_mut().item_spacing.x = 6.0;
                         mod_kind_pill(ui, p, row.kind.label(), false);
                         if let Some(&sz) = snap.mod_sizes.get(&size_key)
                             && sz > 0
                         {
                             mod_kind_pill(ui, p, &format_bytes(sz), true);
                         }
-                        if row.preview.is_none() {
-                            status_badge(ui, p, StatusKind::Warning, "No preview");
-                        }
                         if row.official {
                             mod_kind_pill(ui, p, "Kunos", true);
                         }
+                        if row.preview.is_none() {
+                            mod_kind_pill(ui, p, "No preview", true);
+                        }
+                        let sub_line = if row.subtitle.is_empty() {
+                            row.id.to_string()
+                        } else {
+                            row.subtitle.clone()
+                        };
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(sub_line)
+                                    .font(TypeScale::caption())
+                                    .color(meta_color),
+                            )
+                            .truncate(),
+                        );
                     });
-                    mid_ui.add_space(3.0);
-                    let sub_line = if row.subtitle.is_empty() {
-                        row.id.to_string()
-                    } else {
-                        format!("{} · {}", row.subtitle, row.id)
-                    };
-                    mid_ui.add(
-                        egui::Label::new(
-                            RichText::new(sub_line)
-                                .font(TypeScale::caption())
-                                .color(meta_color),
-                        )
-                        .truncate(),
-                    );
 
                     // Right-aligned actions (fixed right rect, never overlapped)
                     let actions_rect = egui::Rect::from_min_size(

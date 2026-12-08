@@ -158,60 +158,91 @@ impl ScrutineerUi {
             )));
         }
 
-        // "Repeat last" when the last session differs from the form.
+        // "Repeat last" in a fixed slot so the action bar never jumps when editing the form.
         let mut text_right = btn.left() - Spacing::MD;
-        if let Some(last) = snap.last_drive
-            && !running
-            && !same_session(last, &self.drive_form)
-        {
-            let galley = one_line(
-                ui,
-                txt("drive-repeat-last"),
-                FontId::new(TypeScale::BODY, semibold_family()),
-                p.text_primary,
-                200.0,
-            );
-            let w = galley.size().x + 28.0;
-            let r = Rect::from_min_max(
-                Pos2::new(text_right - w, inner.top() + 4.0),
-                Pos2::new(text_right, inner.bottom() - 4.0),
-            );
-            let resp = ui.interact(r, Id::new("drive_repeat"), Sense::click());
-            let rr = CornerRadius::same(Radius::MD);
-            ui.painter().rect_filled(
-                r,
-                rr,
-                if resp.hovered() {
-                    p.bg_elevated
+        let repeat_target = snap
+            .last_drive
+            .filter(|last| !running && !same_session(last, &self.drive_form));
+        let repeat_enabled = repeat_target.is_some();
+        let galley = one_line(
+            ui,
+            txt("drive-repeat-last"),
+            FontId::new(TypeScale::BODY, semibold_family()),
+            if repeat_enabled {
+                p.text_primary
+            } else {
+                p.text_muted
+            },
+            200.0,
+        );
+        let w = galley.size().x + 28.0;
+        let r = Rect::from_min_max(
+            Pos2::new(text_right - w, inner.top() + 4.0),
+            Pos2::new(text_right, inner.bottom() - 4.0),
+        );
+        let sense = if repeat_enabled {
+            Sense::click()
+        } else {
+            Sense::hover()
+        };
+        let resp = ui.interact(r, Id::new("drive_repeat"), sense);
+        let rr = CornerRadius::same(Radius::MD);
+        ui.painter().rect_filled(
+            r,
+            rr,
+            if !repeat_enabled || resp.hovered() {
+                p.bg_elevated
+            } else {
+                p.bg_surface
+            },
+        );
+        ui.painter().rect_stroke(
+            r,
+            rr,
+            Stroke::new(
+                1.0,
+                if repeat_enabled {
+                    p.border_control
                 } else {
-                    p.bg_surface
+                    p.border_subtle
                 },
-            );
-            ui.painter().rect_stroke(
-                r,
-                rr,
-                Stroke::new(1.0, p.border_control),
-                StrokeKind::Inside,
-            );
-            ui.painter()
-                .galley(r.center() - galley.size() / 2.0, galley, p.text_primary);
-            if resp.has_focus() {
-                paint_focus_ring(ui, p, r, rr);
-            }
-            let tip = format!(
+            ),
+            StrokeKind::Inside,
+        );
+        ui.painter().galley(
+            r.center() - galley.size() / 2.0,
+            galley,
+            if repeat_enabled {
+                p.text_primary
+            } else {
+                p.text_muted
+            },
+        );
+        if repeat_enabled && resp.has_focus() {
+            paint_focus_ring(ui, p, r, rr);
+        }
+        let tip = if let Some(last) = repeat_target {
+            format!(
                 "{} · {}",
                 name_of_car(snap, &last.car_id),
                 name_of_layout(snap, &last.track_id, last.layout_id.as_deref())
-            );
-            if resp.on_hover_text(tip).clicked() {
-                let mut req = last.clone();
-                req.driver_name = snap.driver_name.to_string();
-                req.nationality = snap.nationality.to_string();
-                self.drive_form = req.clone();
-                actions.push(UiAction::StartDrive(Box::new(req)));
-            }
-            text_right = r.left() - Spacing::MD;
+            )
+        } else if snap.last_drive.is_some() {
+            "Current setup matches your last session".to_string()
+        } else {
+            "No previous session yet".to_string()
+        };
+        let resp = resp.on_hover_text(tip);
+        if let Some(last) = repeat_target
+            && resp.clicked()
+        {
+            let mut req = last.clone();
+            req.driver_name = snap.driver_name.to_string();
+            req.nationality = snap.nationality.to_string();
+            self.drive_form = req.clone();
+            actions.push(UiAction::StartDrive(Box::new(req)));
         }
+        text_right = r.left() - Spacing::MD;
 
         // Summary (left): exactly what Drive will start.
         let left = inner.left() + Spacing::XS;

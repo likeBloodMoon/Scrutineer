@@ -391,7 +391,7 @@ impl ScrutineerUi {
 
         let row_h = 62.0;
         let ping_col_w = 50.0;
-        let right_col_w = 204.0;
+        let right_col_w = 248.0;
         let col_gap = Spacing::SM;
 
         // Subtle column header
@@ -512,11 +512,33 @@ impl ScrutineerUi {
                         .truncate(),
                     );
                     mid_ui.add_space(2.0);
-                    let track_label = if srv.layout_id.is_empty() {
-                        srv.track_id.clone()
-                    } else {
-                        format!("{} · {}", srv.track_id, srv.layout_id)
-                    };
+                    let track_label = self
+                        .online_ui
+                        .track_idx_by_id
+                        .get(&srv.track_id)
+                        .map(|&i| {
+                            let t = &snap.tracks[i];
+                            if !srv.layout_id.is_empty() {
+                                if let Some(l) = t.layouts.iter().find(|l| l.id == srv.layout_id) {
+                                    if l.name.eq_ignore_ascii_case(&t.name) {
+                                        t.name.clone()
+                                    } else {
+                                        format!("{} · {}", t.name, l.name)
+                                    }
+                                } else {
+                                    format!("{} · {}", t.name, srv.layout_id)
+                                }
+                            } else {
+                                t.name.clone()
+                            }
+                        })
+                        .unwrap_or_else(|| {
+                            if srv.layout_id.is_empty() {
+                                srv.track_id.clone()
+                            } else {
+                                format!("{} · {}", srv.track_id, srv.layout_id)
+                            }
+                        });
                     let csp_str = srv.min_csp.map(|v| format!("CSP {v}+")).unwrap_or_default();
                     mid_ui.add(
                         egui::Label::new(
@@ -575,7 +597,7 @@ impl ScrutineerUi {
                             &mut right_ui,
                             p,
                             StatusKind::Warning,
-                            &format!("-{missing_n}"),
+                            &format!("Missing {missing_n}"),
                         );
                     }
 
@@ -586,11 +608,10 @@ impl ScrutineerUi {
                     );
 
                     if srv.password {
-                        right_ui.label(
-                            RichText::new("PW")
-                                .font(TypeScale::caption())
-                                .color(meta_color),
-                        );
+                        let (lrect, lresp) =
+                            right_ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
+                        crate::icons::paint_lock(right_ui.painter(), lrect.center(), meta_color);
+                        lresp.on_hover_text("Password required");
                     }
 
                     if card_resp.clicked() && !row_btn_clicked {
@@ -756,9 +777,21 @@ impl ScrutineerUi {
             );
         }
 
-        // Bottom-left track & weather overlay inside hero.
+        // Bottom-left track & weather overlay inside hero (resolve installed layout name).
+        let layout_display = track_obj.and_then(|t| {
+            t.layouts
+                .iter()
+                .find(|l| l.id == srv.layout_id)
+                .map(|l| l.name.as_str())
+        });
         let hero_caption = if srv.layout_id.is_empty() {
             track_display.to_string()
+        } else if let Some(lname) = layout_display {
+            if lname.eq_ignore_ascii_case(track_display) {
+                track_display.to_string()
+            } else {
+                format!("{track_display} · {lname}")
+            }
         } else {
             format!("{track_display} · {}", srv.layout_id)
         };
@@ -806,12 +839,17 @@ impl ScrutineerUi {
                 .color(p.text_primary),
         );
         ui.add_space(Spacing::XS);
+        let missing_total = check.missing_cars.len() + usize::from(check.missing_track.is_some());
         ui.horizontal_wrapped(|ui| {
             if check.ready {
                 status_badge(ui, p, StatusKind::Success, "Ready to join");
             } else {
-                let n = check.missing_cars.len() + usize::from(check.missing_track.is_some());
-                status_badge(ui, p, StatusKind::Warning, &format!("Missing {n}"));
+                status_badge(
+                    ui,
+                    p,
+                    StatusKind::Warning,
+                    &format!("Missing {missing_total}"),
+                );
             }
             if let Some(min_csp) = srv.min_csp {
                 status_badge(ui, p, StatusKind::Info, &format!("CSP {min_csp}+"));
@@ -820,34 +858,180 @@ impl ScrutineerUi {
                 status_badge(ui, p, StatusKind::Info, "Extended Physics");
             }
         });
-        if let Some(desc) = live
-            .and_then(|d| d.description.as_deref())
-            .filter(|s| !s.is_empty())
-        {
-            ui.add_space(Spacing::SM);
-            egui::Frame::NONE
-                .fill(p.bg_canvas)
-                .stroke(Stroke::new(1.0, p.border_subtle))
-                .corner_radius(CornerRadius::same(Radius::MD))
-                .inner_margin(Margin::symmetric(12, 8))
-                .show(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    let shown = if desc.chars().count() > 260 {
-                        let cut: String = desc.chars().take(260).collect();
-                        format!("{cut}…")
-                    } else {
-                        desc.to_string()
-                    };
-                    ui.label(
-                        RichText::new(shown)
-                            .font(TypeScale::caption())
-                            .color(p.text_secondary),
-                    );
-                });
+
+        // Aggregate live slot counts per model if `/JSON|` loaded (needed for pinned Join bar)
+        let mut slot_counts: HashMap<&str, (usize, usize)> = HashMap::new();
+        if let Some(details) = live {
+            for slot in &details.slots {
+                let entry = slot_counts.entry(slot.model.as_str()).or_insert((0, 0));
+                entry.1 += 1;
+                if !slot.connected {
+                    entry.0 += 1;
+                }
+            }
         }
 
-        // 3. Action buttons row
+        let available_cars: Vec<&String> = srv
+            .cars
+            .iter()
+            .filter(|c| self.online_ui.installed_cars.contains(c.as_str()))
+            .collect();
+        let has_free = |cid: &str| {
+            slot_counts
+                .get(cid)
+                .map(|(free, _)| *free > 0)
+                .unwrap_or(true)
+        };
+        // Auto-select an installed car that actually has a free slot when live data is present.
+        if self.online_ui.selected_car_id.as_deref().is_none_or(|cid| {
+            !available_cars.iter().any(|c| c.as_str() == cid)
+                || (!has_free(cid) && available_cars.iter().any(|c| has_free(c.as_str())))
+        }) {
+            self.online_ui.selected_car_id = available_cars
+                .iter()
+                .find(|c| has_free(c.as_str()))
+                .or_else(|| available_cars.first())
+                .map(|s| (*s).clone());
+        }
+
+        // 3. Pinned Primary Join Bar (always visible right at the top of the detail panel)
         ui.add_space(Spacing::MD);
+        let game_running = matches!(snap.drive_status, DriveStatus::Running);
+        if !check.ready {
+            let reason = if missing_total == 1 {
+                "Missing 1 required item".to_string()
+            } else {
+                format!("Missing {missing_total} required items")
+            };
+            ui.horizontal_wrapped(|ui| {
+                let resp = button(ui, p, ButtonVariant::Primary, "Join server", false, false);
+                resp.on_disabled_hover_text(&reason);
+                ui.label(
+                    RichText::new(&reason)
+                        .font(TypeScale::caption())
+                        .color(p.status_warning),
+                );
+            });
+            ui.add_space(Spacing::SM);
+            let mut parts = Vec::new();
+            if let Some(t) = &check.missing_track {
+                parts.push(format!("Track: {t}"));
+            }
+            if !check.missing_cars.is_empty() {
+                let preview_list = if check.missing_cars.len() > 6 {
+                    format!(
+                        "{} (+{} more)",
+                        check.missing_cars[..6].join(", "),
+                        check.missing_cars.len() - 6
+                    )
+                } else {
+                    check.missing_cars.join(", ")
+                };
+                parts.push(format!("Cars: {preview_list}"));
+            }
+            callout(
+                ui,
+                p,
+                StatusKind::Warning,
+                "Missing required content",
+                &parts.join("\n"),
+            );
+            if let Some(links) = live.map(|d| &d.download_links).filter(|l| !l.is_empty()) {
+                ui.add_space(Spacing::SM);
+                ui.horizontal_wrapped(|ui| {
+                    for (label, url) in links.iter().take(6) {
+                        if button(
+                            ui,
+                            p,
+                            ButtonVariant::Secondary,
+                            &format!("Download {label} ↗"),
+                            true,
+                            false,
+                        )
+                        .clicked()
+                        {
+                            actions.push(UiAction::OpenUrl(url.clone()));
+                        }
+                    }
+                });
+            }
+        } else if let Some(car_id) = self.online_ui.selected_car_id.clone() {
+            let selected_has_slot = has_free(&car_id);
+            let skins = self
+                .online_ui
+                .car_idx_by_id
+                .get(&car_id)
+                .map(|&i| snap.cars[i].skins.as_slice())
+                .unwrap_or(&[]);
+            if self
+                .online_ui
+                .selected_skin_id
+                .as_deref()
+                .is_none_or(|sid| !skins.iter().any(|s| s.id == sid))
+            {
+                self.online_ui.selected_skin_id = skins.first().map(|s| s.id.clone());
+            }
+            ui.horizontal_wrapped(|ui| {
+                let join_label = if game_running {
+                    "Game running…"
+                } else if selected_has_slot {
+                    "Join server"
+                } else {
+                    "No free slots for car"
+                };
+                if button(
+                    ui,
+                    p,
+                    ButtonVariant::Primary,
+                    join_label,
+                    selected_has_slot && !game_running,
+                    false,
+                )
+                .clicked()
+                {
+                    actions.push(UiAction::JoinServer {
+                        server: Box::new(srv.clone()),
+                        car_id,
+                        skin_id: self.online_ui.selected_skin_id.clone().unwrap_or_default(),
+                        password: self.online_ui.password_input.clone(),
+                        extended_physics: live.is_some_and(|d| d.extended_physics),
+                        csp_features: live.and_then(|d| d.csp_features.clone()),
+                    });
+                }
+                if !skins.is_empty() {
+                    let cur_skin_name = self
+                        .online_ui
+                        .selected_skin_id
+                        .as_deref()
+                        .and_then(|sid| skins.iter().find(|s| s.id == sid))
+                        .map(|s| s.name.as_str())
+                        .unwrap_or("Default skin");
+                    egui::ComboBox::from_id_salt("online_skin_pick")
+                        .width(156.0)
+                        .selected_text(cur_skin_name)
+                        .show_ui(ui, |ui| {
+                            for sk in skins {
+                                let selected = self.online_ui.selected_skin_id.as_deref()
+                                    == Some(sk.id.as_str());
+                                if ui.selectable_label(selected, &sk.name).clicked() {
+                                    self.online_ui.selected_skin_id = Some(sk.id.clone());
+                                }
+                            }
+                        });
+                }
+                if srv.password {
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.online_ui.password_input)
+                            .password(true)
+                            .desired_width(140.0)
+                            .hint_text("Server password"),
+                    );
+                }
+            });
+        }
+
+        // Secondary action buttons row
+        ui.add_space(Spacing::SM);
         let is_fav = snap.favorite_servers.contains(&key);
         ui.horizontal_wrapped(|ui| {
             if button(
@@ -889,6 +1073,32 @@ impl ScrutineerUi {
                 });
             }
         });
+
+        if let Some(desc) = live
+            .and_then(|d| d.description.as_deref())
+            .filter(|s| !s.is_empty())
+        {
+            ui.add_space(Spacing::SM);
+            egui::Frame::NONE
+                .fill(p.bg_canvas)
+                .stroke(Stroke::new(1.0, p.border_subtle))
+                .corner_radius(CornerRadius::same(Radius::MD))
+                .inner_margin(Margin::symmetric(12, 8))
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    let shown = if desc.chars().count() > 260 {
+                        let cut: String = desc.chars().take(260).collect();
+                        format!("{cut}…")
+                    } else {
+                        desc.to_string()
+                    };
+                    ui.label(
+                        RichText::new(shown)
+                            .font(TypeScale::caption())
+                            .color(p.text_secondary),
+                    );
+                });
+        }
 
         // 4. Server Info 2-column stats grid
         ui.add_space(Spacing::MD);
@@ -949,163 +1159,7 @@ impl ScrutineerUi {
             ui.add_space(gap);
         }
 
-        // Aggregate live slot counts per model if `/JSON|` loaded
-        let mut slot_counts: HashMap<&str, (usize, usize)> = HashMap::new();
-        if let Some(details) = live {
-            for slot in &details.slots {
-                let entry = slot_counts.entry(slot.model.as_str()).or_insert((0, 0));
-                entry.1 += 1;
-                if !slot.connected {
-                    entry.0 += 1;
-                }
-            }
-        }
-
-        // 5. Join bar (when ready) or Missing Content callout
-        ui.add_space(Spacing::MD);
-        let available_cars: Vec<&String> = srv
-            .cars
-            .iter()
-            .filter(|c| self.online_ui.installed_cars.contains(c.as_str()))
-            .collect();
-        let has_free = |cid: &str| {
-            slot_counts
-                .get(cid)
-                .map(|(free, _)| *free > 0)
-                .unwrap_or(true)
-        };
-        // Auto-select an installed car that actually has a free slot when live data is present.
-        if self.online_ui.selected_car_id.as_deref().is_none_or(|cid| {
-            !available_cars.iter().any(|c| c.as_str() == cid)
-                || (!has_free(cid) && available_cars.iter().any(|c| has_free(c.as_str())))
-        }) {
-            self.online_ui.selected_car_id = available_cars
-                .iter()
-                .find(|c| has_free(c.as_str()))
-                .or_else(|| available_cars.first())
-                .map(|s| (*s).clone());
-        }
-
-        if !check.ready {
-            let mut parts = Vec::new();
-            if let Some(t) = &check.missing_track {
-                parts.push(format!("Track: {t}"));
-            }
-            if !check.missing_cars.is_empty() {
-                let preview_list = if check.missing_cars.len() > 6 {
-                    format!(
-                        "{} (+{} more)",
-                        check.missing_cars[..6].join(", "),
-                        check.missing_cars.len() - 6
-                    )
-                } else {
-                    check.missing_cars.join(", ")
-                };
-                parts.push(format!("Cars: {preview_list}"));
-            }
-            callout(
-                ui,
-                p,
-                StatusKind::Warning,
-                "Missing required content",
-                &parts.join("\n"),
-            );
-            if let Some(links) = live.map(|d| &d.download_links).filter(|l| !l.is_empty()) {
-                ui.add_space(Spacing::SM);
-                ui.horizontal_wrapped(|ui| {
-                    for (label, url) in links.iter().take(6) {
-                        if button(
-                            ui,
-                            p,
-                            ButtonVariant::Secondary,
-                            &format!("Download {label} ↗"),
-                            true,
-                            false,
-                        )
-                        .clicked()
-                        {
-                            actions.push(UiAction::OpenUrl(url.clone()));
-                        }
-                    }
-                });
-            }
-        } else if let Some(car_id) = self.online_ui.selected_car_id.clone() {
-            let selected_has_slot = has_free(&car_id);
-            let game_running = matches!(snap.drive_status, DriveStatus::Running);
-            let skins = self
-                .online_ui
-                .car_idx_by_id
-                .get(&car_id)
-                .map(|&i| snap.cars[i].skins.as_slice())
-                .unwrap_or(&[]);
-            if self
-                .online_ui
-                .selected_skin_id
-                .as_deref()
-                .is_none_or(|sid| !skins.iter().any(|s| s.id == sid))
-            {
-                self.online_ui.selected_skin_id = skins.first().map(|s| s.id.clone());
-            }
-            ui.horizontal_wrapped(|ui| {
-                if !skins.is_empty() {
-                    let cur_skin_name = self
-                        .online_ui
-                        .selected_skin_id
-                        .as_deref()
-                        .and_then(|sid| skins.iter().find(|s| s.id == sid))
-                        .map(|s| s.name.as_str())
-                        .unwrap_or("Default skin");
-                    egui::ComboBox::from_id_salt("online_skin_pick")
-                        .width(160.0)
-                        .selected_text(cur_skin_name)
-                        .show_ui(ui, |ui| {
-                            for sk in skins {
-                                let selected = self.online_ui.selected_skin_id.as_deref()
-                                    == Some(sk.id.as_str());
-                                if ui.selectable_label(selected, &sk.name).clicked() {
-                                    self.online_ui.selected_skin_id = Some(sk.id.clone());
-                                }
-                            }
-                        });
-                }
-                if srv.password {
-                    ui.add(
-                        egui::TextEdit::singleline(&mut self.online_ui.password_input)
-                            .password(true)
-                            .desired_width(140.0)
-                            .hint_text("Server password"),
-                    );
-                }
-                let join_label = if game_running {
-                    "Game running…"
-                } else if selected_has_slot {
-                    "Join server"
-                } else {
-                    "No free slots for car"
-                };
-                if button(
-                    ui,
-                    p,
-                    ButtonVariant::Primary,
-                    join_label,
-                    selected_has_slot && !game_running,
-                    false,
-                )
-                .clicked()
-                {
-                    actions.push(UiAction::JoinServer {
-                        server: Box::new(srv.clone()),
-                        car_id,
-                        skin_id: self.online_ui.selected_skin_id.clone().unwrap_or_default(),
-                        password: self.online_ui.password_input.clone(),
-                        extended_physics: live.is_some_and(|d| d.extended_physics),
-                        csp_features: live.and_then(|d| d.csp_features.clone()),
-                    });
-                }
-            });
-        }
-
-        // 6. Cars on Server (installed cars with free slots on top, sorted by most free slots)
+        // 5. Cars on Server (installed cars with free slots on top, sorted by most free slots)
         if !srv.cars.is_empty() {
             ui.add_space(Spacing::LG);
             let avail_count = srv
@@ -1238,7 +1292,11 @@ impl ScrutineerUi {
                     .get(cid.as_str())
                     .map(|(free, total)| format!("{free}/{total} free"))
                     .unwrap_or_default();
-                let sub = join_meta(&[cid, &slots_txt]);
+                let sub = if is_installed {
+                    join_meta(&[cid, &slots_txt])
+                } else {
+                    join_meta(&["Not installed", &slots_txt])
+                };
                 text_ui.add(
                     egui::Label::new(RichText::new(sub).font(TypeScale::caption()).color(
                         if is_picked {

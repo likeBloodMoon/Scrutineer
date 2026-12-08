@@ -128,6 +128,8 @@ pub enum SourceFilter {
 pub enum UiAction {
     ConfirmFirstRun,
     SetAcPath(String),
+    /// Open a native OS folder picker dialog for the Assetto Corsa install directory.
+    BrowseAcPath,
     Rescan,
     OpenFolder(PathBuf),
     CopyText(String),
@@ -367,8 +369,8 @@ pub struct ScrutineerUi {
     last_scroll_offset: f32,
     last_view_height: f32,
     cmd_cache_query: Option<String>,
-    cmd_car_hits: Vec<usize>,
-    cmd_track_hits: Vec<usize>,
+    cmd_hits: Vec<chrome::CmdHit>,
+    cmd_selected: usize,
     /// Quick Drive form; seeded from the last session or the current selection.
     pub drive_form: DriveRequest,
     drive_form_seeded: bool,
@@ -450,8 +452,8 @@ impl ScrutineerUi {
             last_scroll_offset: 0.0,
             last_view_height: 0.0,
             cmd_cache_query: None,
-            cmd_car_hits: Vec::new(),
-            cmd_track_hits: Vec::new(),
+            cmd_hits: Vec::new(),
+            cmd_selected: 0,
             drive_form: DriveRequest::default(),
             drive_form_seeded: false,
             drive_ui: drive::DriveUiState::default(),
@@ -550,6 +552,15 @@ impl ScrutineerUi {
     where
         F: FnMut(&Path) -> Option<TextureHandle>,
     {
+        // Boost mouse-wheel scroll step (~2.2×) when not Ctrl-zooming so long pages
+        // like Drive and Library scroll comfortably in a few notches.
+        ctx.input_mut(|i| {
+            if !i.modifiers.ctrl && !i.modifiers.command {
+                i.smooth_scroll_delta.y *= 2.2;
+                i.raw_scroll_delta.y *= 2.2;
+            }
+        });
+
         let dt_ms = self.last_frame.elapsed().as_secs_f32() * 1000.0;
         self.last_frame = Instant::now();
         self.smoothed_frame_ms = self.smoothed_frame_ms * 0.85 + dt_ms.min(100.0) * 0.15;
@@ -815,15 +826,17 @@ impl ScrutineerUi {
             } else {
                 None
             };
-            let max_panel_w = (ctx.screen_rect().width() * 0.44).clamp(380.0, 560.0);
+            let screen_w = ctx.screen_rect().width();
+            let min_panel_w = if screen_w < 1100.0 { 320.0 } else { 360.0 };
+            let max_panel_w = (screen_w * 0.38).clamp(min_panel_w, 560.0);
             let default_w = snap
                 .detail_panel_width
-                .unwrap_or(460.0)
-                .clamp(360.0, max_panel_w);
+                .unwrap_or(440.0)
+                .clamp(min_panel_w, max_panel_w);
             let panel_resp = egui::SidePanel::right("library_detail_panel")
                 .resizable(true)
                 .default_width(default_w)
-                .min_width(360.0)
+                .min_width(min_panel_w)
                 .max_width(max_panel_w)
                 .frame(
                     egui::Frame::NONE
@@ -832,7 +845,43 @@ impl ScrutineerUi {
                         .inner_margin(Margin::same(Spacing::LG as i8)),
                 )
                 .show(ctx, |ui| {
+                    let detail_scroll_key: (&str, &str) = if show_online_detail {
+                        (
+                            "online",
+                            self.online_ui.selected_key.as_deref().unwrap_or(""),
+                        )
+                    } else if show_mod_detail {
+                        match mod_sel {
+                            Some((ModKind::Car, idx)) => (
+                                "mod_car",
+                                snap.cars.get(idx).map(|c| c.id.as_str()).unwrap_or(""),
+                            ),
+                            Some((ModKind::Track, idx)) => (
+                                "mod_track",
+                                snap.tracks.get(idx).map(|t| t.id.as_str()).unwrap_or(""),
+                            ),
+                            _ => ("mod_none", ""),
+                        }
+                    } else {
+                        match self.library_tab {
+                            LibraryTab::Cars => (
+                                "car",
+                                self.selected_car
+                                    .and_then(|i| snap.cars.get(i))
+                                    .map(|c| c.id.as_str())
+                                    .unwrap_or(""),
+                            ),
+                            LibraryTab::Tracks => (
+                                "track",
+                                self.selected_track
+                                    .and_then(|i| snap.tracks.get(i))
+                                    .map(|t| t.id.as_str())
+                                    .unwrap_or(""),
+                            ),
+                        }
+                    };
                     ScrollArea::vertical()
+                        .id_salt(("detail_scroll", detail_scroll_key))
                         .auto_shrink([false; 2])
                         .show(ui, |ui| {
                             if show_online_detail {
@@ -1134,8 +1183,19 @@ impl ScrutineerUi {
         );
         self.filtered_cars = cars;
         self.facets = facets;
-        let len = self.active_list_len();
-        self.focused_pos = self.focused_pos.min(len.saturating_sub(1));
+
+        // Keep detail selection in sync with the filtered car list.
+        if self.filtered_cars.is_empty() {
+            self.selected_car = None;
+        } else if self
+            .selected_car
+            .is_none_or(|c| !self.filtered_cars.contains(&c))
+        {
+            self.selected_car = Some(self.filtered_cars[0]);
+            self.selected_skin = 0;
+            self.show_all_skins = false;
+            self.expand_description = false;
+        }
 
         // Car-only tokens (brand:, power>, …) must not leak into the track text search.
         let track_text = self.parsed_query.free_text();
@@ -1148,6 +1208,20 @@ impl ScrutineerUi {
                 sort: self.track_sort,
             },
         );
+
+        // Keep detail selection in sync with the filtered track list.
+        if self.filtered_tracks.is_empty() {
+            self.selected_track = None;
+        } else if self
+            .selected_track
+            .is_none_or(|t| !self.filtered_tracks.contains(&t))
+        {
+            self.selected_track = Some(self.filtered_tracks[0]);
+            self.selected_layout = 0;
+        }
+
+        let len = self.active_list_len();
+        self.focused_pos = self.focused_pos.min(len.saturating_sub(1));
     }
 
     fn handle_input(
@@ -1163,11 +1237,22 @@ impl ScrutineerUi {
         if ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::K)) {
             self.show_cmd_palette = !self.show_cmd_palette;
             self.cmd_query.clear();
+            self.cmd_selected = 0;
+            self.cmd_cache_query = None;
             return;
         }
 
         let typing = ctx.wants_keyboard_input();
-        if !typing && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Questionmark)) {
+        if !typing
+            && ctx.input_mut(|i| {
+                let hit = i.consume_key(Modifiers::NONE, Key::Questionmark);
+                if hit {
+                    i.events
+                        .retain(|e| !matches!(e, egui::Event::Text(s) if s == "?"));
+                }
+                hit
+            })
+        {
             self.show_shortcuts = !self.show_shortcuts;
         }
         // The brand picker popover owns Escape and the arrow keys while it is open.
@@ -1180,6 +1265,8 @@ impl ScrutineerUi {
                 self.show_cmd_palette = false;
             } else if self.show_shortcuts {
                 self.show_shortcuts = false;
+            } else if self.show_warnings {
+                self.show_warnings = false;
             } else if typing {
                 ctx.memory_mut(|m| m.surrender_focus(search_id));
             } else if !self.query.is_empty() {
@@ -1189,11 +1276,26 @@ impl ScrutineerUi {
         }
 
         if !typing && snap.first_run_complete && !self.show_cmd_palette {
-            if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Slash)) {
+            if ctx.input_mut(|i| {
+                let hit = i.consume_key(Modifiers::NONE, Key::Slash);
+                if hit {
+                    i.events
+                        .retain(|e| !matches!(e, egui::Event::Text(s) if s == "/"));
+                }
+                hit
+            }) {
                 self.section = Section::Library;
                 ctx.memory_mut(|m| m.request_focus(search_id));
             }
-            if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::G)) {
+            if ctx.input_mut(|i| {
+                let hit = i.consume_key(Modifiers::NONE, Key::G);
+                if hit {
+                    i.events.retain(
+                        |e| !matches!(e, egui::Event::Text(s) if s.eq_ignore_ascii_case("g")),
+                    );
+                }
+                hit
+            }) {
                 self.view_mode = match self.view_mode {
                     ViewMode::Grid => ViewMode::List,
                     ViewMode::List => ViewMode::Grid,
@@ -1233,15 +1335,22 @@ impl ScrutineerUi {
                         (self.selected_layout + track.layouts.len() - 1) % track.layouts.len();
                 }
             }
-            for (k, sec) in [
-                (Key::Num1, Section::Drive),
-                (Key::Num2, Section::Library),
-                (Key::Num3, Section::Online),
-                (Key::Num4, Section::Mods),
-                (Key::Num5, Section::Evo),
-                (Key::Num6, Section::Settings),
+            for (k, ch, sec) in [
+                (Key::Num1, "1", Section::Drive),
+                (Key::Num2, "2", Section::Library),
+                (Key::Num3, "3", Section::Online),
+                (Key::Num4, "4", Section::Mods),
+                (Key::Num5, "5", Section::Evo),
+                (Key::Num6, "6", Section::Settings),
             ] {
-                if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, k)) {
+                if ctx.input_mut(|i| {
+                    let hit = i.consume_key(Modifiers::NONE, k);
+                    if hit {
+                        i.events
+                            .retain(|e| !matches!(e, egui::Event::Text(s) if s == ch));
+                    }
+                    hit
+                }) {
                     self.section = sec;
                 }
             }
@@ -1348,7 +1457,7 @@ fn paint_image_or_placeholder(
 }
 
 /// Paint a track outline (white line art on transparency) aspect-fit inside `rect`,
-/// tinted so it reads in both light and dark themes.
+/// tinted so it reads crisply in both light and dark themes.
 fn paint_outline(
     ui: &Ui,
     p: &Palette,
@@ -1358,7 +1467,21 @@ fn paint_outline(
     tint: Color32,
     padding: f32,
 ) {
-    ui.painter().rect_filled(rect, rounding, p.bg_elevated);
+    let is_light = p.bg_surface.r() > 200;
+    let bg = if is_light {
+        p.bg_surface
+    } else {
+        p.bg_elevated
+    };
+    ui.painter().rect_filled(rect, rounding, bg);
+    if is_light {
+        ui.painter().rect_stroke(
+            rect,
+            rounding,
+            Stroke::new(1.0, p.border_subtle),
+            StrokeKind::Inside,
+        );
+    }
     let inner = rect.shrink(padding);
     let size = tex.size_vec2();
     if size.x <= 0.0 || size.y <= 0.0 || inner.width() <= 0.0 || inner.height() <= 0.0 {
@@ -1366,27 +1489,24 @@ fn paint_outline(
     }
     let scale = (inner.width() / size.x).min(inner.height() / size.y);
     let fitted = Rect::from_center_size(inner.center(), size * scale);
-    ui.painter().image(
-        tex.id(),
-        fitted,
-        Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
-        tint,
-    );
+    let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
+    ui.painter().image(tex.id(), fitted, uv, tint);
+    // Many AC outline PNGs use thin semi-transparent anti-aliased strokes (alpha ~80–160);
+    // a second pass in Light mode lifts contrast sharply without jagged edges.
+    if is_light {
+        ui.painter().image(tex.id(), fitted, uv, tint);
+    }
 }
 
-/// Show a track length with units: keep modder text that already has a unit
-/// (`"5.8 km"`, `"3.6 mi"`), otherwise format the parsed metres (`"5167"` → `"5.17 km"`).
+/// Format a track length consistently as `X.XX km` (or `XXX m` for short tracks under 1 km).
 fn format_track_length(raw: &str, length_m: Option<f32>) -> String {
     let raw = raw.trim();
-    let has_unit = raw.chars().any(|c| c.is_alphabetic());
-    match length_m {
-        Some(m) if !has_unit && m > 0.0 => {
-            if m >= 1000.0 {
-                format!("{:.2} km", m / 1000.0)
-            } else {
-                format!("{m:.0} m")
-            }
-        }
+    let meters = length_m
+        .filter(|m| *m > 0.0)
+        .or_else(|| scrutineer_content::parse_length_meters(raw));
+    match meters {
+        Some(m) if m >= 1000.0 => format!("{:.2} km", m / 1000.0),
+        Some(m) if m > 0.0 => format!("{m:.0} m"),
         _ => raw.to_string(),
     }
 }
@@ -1637,8 +1757,133 @@ mod tests {
     fn track_length_gets_units() {
         assert_eq!(format_track_length("5167", Some(5167.0)), "5.17 km");
         assert_eq!(format_track_length("850", Some(850.0)), "850 m");
-        assert_eq!(format_track_length("5.8 km", Some(5800.0)), "5.8 km");
+        assert_eq!(format_track_length("5.8 km", Some(5800.0)), "5.80 km");
+        assert_eq!(format_track_length("150km", None), "150.00 km");
+        assert_eq!(format_track_length("5281 m", None), "5.28 km");
+        assert_eq!(format_track_length("4300m", None), "4.30 km");
+        assert_eq!(format_track_length("4.592 m", None), "4.59 km");
+        assert_eq!(format_track_length("6.299 Km", None), "6.30 km");
+        assert_eq!(format_track_length("4655", None), "4.66 km");
+        assert_eq!(format_track_length("10000", None), "10.00 km");
+        assert_eq!(format_track_length("6.213km", None), "6.21 km");
         assert_eq!(format_track_length("", None), "");
+    }
+
+    #[test]
+    fn slash_shortcut_focuses_search_without_leaking_slash() {
+        let host = Host::new(vec![car("a", "Ferrari")], vec![track("monza")]);
+        let mut ui = ScrutineerUi::new();
+        ui.section = Section::Drive;
+        host.frame(&mut ui);
+
+        let snap = UiSnapshot {
+            data_generation: host.data_generation,
+            state_generation: host.state_generation,
+            first_run_complete: true,
+            detected_ac_dir: Some(Path::new("C:/ac")),
+            detected_docs_dir: None,
+            path_error: None,
+            scanning: false,
+            last_elapsed: None,
+            platform_label: "test",
+            cars: &host.cars,
+            tracks: &host.tracks,
+            warnings: &[],
+            favorite_cars: &host.favs,
+            favorite_tracks: &host.favs,
+            thumb_cache_mb: 0.0,
+            active_jobs: 0,
+            detail_panel_width: None,
+            brand_aliases: &host.aliases,
+            smart_lists: &[],
+            drive_status: &DriveStatus::Idle,
+            weathers: &[],
+            features: GameFeatures::default(),
+            recent_cars: &[],
+            recent_tracks: &[],
+            last_drive: None,
+            driver_name: "Player",
+            nationality: "",
+            disabled_mods: &[],
+            pending_archive: None,
+            installing: false,
+            install_error: None,
+            undo_toast: None,
+            online_generation: 0,
+            online_servers: &[],
+            online_loading: false,
+            online_notice: None,
+            favorite_servers: &host.favs,
+            server_details: None,
+            server_details_loading: false,
+            best_laps: &HashMap::new(),
+            evo_mods_dir: None,
+            evo_mods: &[],
+            evo_error: None,
+            ac_settings: &AcGameSettings::default(),
+            mod_sizes: &HashMap::new(),
+            replays: &[],
+            setups: &[],
+            thumb_accents: &HashMap::new(),
+        };
+        let raw = egui::RawInput {
+            events: vec![
+                egui::Event::Key {
+                    key: Key::Slash,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: Modifiers::NONE,
+                },
+                egui::Event::Text("/".into()),
+            ],
+            ..Default::default()
+        };
+        let _ = host.ctx.run(raw, |ctx| {
+            let _ = ui.update(ctx, &snap, |_| None);
+        });
+        assert_eq!(ui.section, Section::Library);
+        assert_eq!(ui.query, "");
+    }
+
+    #[test]
+    fn detail_selection_follows_filtered_list_and_clears_when_empty() {
+        let host = Host::new(
+            vec![car("abarth500", "Abarth"), car("f40", "Ferrari")],
+            vec![track("nohesi_415"), track("monza")],
+        );
+        let mut ui = ScrutineerUi::new();
+        host.frame(&mut ui);
+        assert_eq!(ui.selected_car, Some(0));
+        assert_eq!(ui.selected_track, Some(0));
+
+        // Repro A: searching for nothing clears selected_car.
+        ui.set_query_string("zzqx".into());
+        host.frame(&mut ui);
+        assert!(ui.filtered_cars.is_empty());
+        assert_eq!(ui.selected_car, None);
+
+        // Repro B: searching for monza updates selected_track to Monza (index 1).
+        ui.set_query_string("monza".into());
+        host.frame(&mut ui);
+        assert_eq!(ui.filtered_tracks, vec![1]);
+        assert_eq!(ui.selected_track, Some(1));
+    }
+
+    #[test]
+    fn command_palette_ranks_exact_track_above_fuzzy_cars() {
+        let mut c1 = car("vrc_p49", "VRC");
+        c1.name = "VRC Ferrenzo P49".into();
+        c1.search_text = "VRC Ferrenzo P49 monaco zandvoort".into();
+        let mut c2 = car("rx7", "Mazda");
+        c2.name = "Mazda RX-7".into();
+        c2.search_text = "Mazda RX-7 drift".into();
+        let mut t1 = track("monza");
+        t1.name = "Monza".into();
+        t1.search_text = "Monza Italy".into();
+
+        let hits = chrome::rank_command_palette("monza", &[c1, c2], &[t1]);
+        assert_eq!(hits.first(), Some(&chrome::CmdHit::Track(0)));
     }
 
     #[test]

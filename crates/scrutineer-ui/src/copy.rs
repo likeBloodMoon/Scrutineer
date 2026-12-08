@@ -29,7 +29,7 @@ pub fn txt(id: &'static str) -> &'static str {
         "warn-broken-metadata-one" => "1 item has broken metadata",
         "btn-view" => "View",
         "empty-cars-title" => "No cars match your filter",
-        "empty-cars-body" => "Try clearing your search or switching back to All sources.",
+        "empty-cars-body" => "Try clearing your search, Brand, Filters, or active tags.",
         "empty-tracks-title" => "No tracks match your filter",
         "empty-tracks-body" => "Try clearing your search or country filter.",
         "err-ac-not-set-title" => "Assetto Corsa folder not set",

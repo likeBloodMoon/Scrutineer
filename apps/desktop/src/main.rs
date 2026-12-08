@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod laps;
+mod platform;
 mod state;
 mod thumbs;
 mod watcher;
@@ -72,6 +73,10 @@ enum OnlineJobResult {
 }
 
 fn main() -> eframe::Result {
+    let Some(_instance_guard) = platform::SingleInstanceGuard::acquire() else {
+        return Ok(());
+    };
+
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([1280.0, 800.0])
@@ -154,6 +159,8 @@ struct DesktopApp {
     mod_sizes_gen: Option<u64>,
     replays: Vec<ReplayEntry>,
     setups: Vec<SetupEntry>,
+    browse_rx: Option<Receiver<PathBuf>>,
+    applied_titlebar_theme: Option<ThemeMode>,
 }
 
 impl DesktopApp {
@@ -241,6 +248,8 @@ impl DesktopApp {
             mod_sizes_gen: None,
             replays: Vec::new(),
             setups: Vec::new(),
+            browse_rx: None,
+            applied_titlebar_theme: None,
         };
         app.refresh_game_info(&ctx);
         let prefs = app.saved_preferences();
@@ -787,6 +796,43 @@ impl DesktopApp {
         }
     }
 
+    fn apply_ac_path(&mut self, ctx: &egui::Context, raw: &str) {
+        let trimmed = raw.trim();
+        if let Some(valid) = AcPaths::from_install_dir(PathBuf::from(trimmed)) {
+            self.docs_dir = valid.documents_dir();
+            self.watcher = LibraryWatcher::start(&valid.install_dir, ctx.clone());
+            self.disabled_mods = scrutineer_install::list_disabled_mods(&valid);
+            self.paths = Some(valid);
+            self.path_error = None;
+            self.refresh_game_info(ctx);
+            self.user_state.custom_ac_path = Some(trimmed.to_string());
+            self.user_state.save();
+            if self.user_state.first_run_complete {
+                self.start_scan(ctx);
+            }
+        } else {
+            self.path_error = Some("err-no-content-dir");
+        }
+    }
+
+    fn poll_browse_path(&mut self, ctx: &egui::Context) {
+        let Some(rx) = &self.browse_rx else {
+            return;
+        };
+        match rx.try_recv() {
+            Ok(dir) => {
+                self.browse_rx = None;
+                let text = dir.to_string_lossy().into_owned();
+                self.ui.settings_path_input = text.clone();
+                self.apply_ac_path(ctx, &text);
+            }
+            Err(TryRecvError::Disconnected) => {
+                self.browse_rx = None;
+            }
+            Err(TryRecvError::Empty) => {}
+        }
+    }
+
     fn handle_actions(&mut self, ctx: &egui::Context, actions: Vec<UiAction>) {
         for action in actions {
             match action {
@@ -796,21 +842,20 @@ impl DesktopApp {
                     self.start_scan(ctx);
                 }
                 UiAction::SetAcPath(raw) => {
-                    let trimmed = raw.trim();
-                    if let Some(valid) = AcPaths::from_install_dir(PathBuf::from(trimmed)) {
-                        self.docs_dir = valid.documents_dir();
-                        self.watcher = LibraryWatcher::start(&valid.install_dir, ctx.clone());
-                        self.disabled_mods = scrutineer_install::list_disabled_mods(&valid);
-                        self.paths = Some(valid);
-                        self.path_error = None;
-                        self.refresh_game_info(ctx);
-                        self.user_state.custom_ac_path = Some(trimmed.to_string());
-                        self.user_state.save();
-                        if self.user_state.first_run_complete {
-                            self.start_scan(ctx);
-                        }
-                    } else {
-                        self.path_error = Some("err-no-content-dir");
+                    self.apply_ac_path(ctx, &raw);
+                }
+                UiAction::BrowseAcPath => {
+                    if self.browse_rx.is_none() {
+                        let initial = self.paths.as_ref().map(|p| p.install_dir.clone());
+                        let (tx, rx) = mpsc::channel();
+                        let ctx_clone = ctx.clone();
+                        self.browse_rx = Some(rx);
+                        thread::spawn(move || {
+                            if let Some(dir) = platform::pick_folder_dialog(initial.as_deref()) {
+                                let _ = tx.send(dir);
+                                ctx_clone.request_repaint();
+                            }
+                        });
                     }
                 }
                 UiAction::Rescan => self.start_scan(ctx),
@@ -847,6 +892,8 @@ impl DesktopApp {
                     self.user_state.reduce_motion = prefs.reduce_motion;
                     self.user_state.gamepad_enabled = prefs.gamepad_enabled;
                     self.user_state.save();
+                    platform::sync_titlebar_theme(prefs.theme_mode == ThemeMode::Dark);
+                    self.applied_titlebar_theme = Some(prefs.theme_mode);
                 }
                 UiAction::StartDrive(req) => self.start_drive(ctx, *req),
                 UiAction::RemoveSmartList(idx) => {
@@ -1138,8 +1185,15 @@ impl eframe::App for DesktopApp {
         self.poll_drive();
         self.poll_mod_job(ctx);
         self.poll_online();
+        self.poll_browse_path(ctx);
         for (path, color) in self.thumbs.poll(ctx) {
             self.thumb_accents.insert(path, color);
+        }
+
+        // Keep the native Windows titlebar dark/light chrome synchronized with Scrutineer's theme.
+        if self.applied_titlebar_theme != Some(self.ui.theme_mode) {
+            platform::sync_titlebar_theme(self.ui.theme_mode == ThemeMode::Dark);
+            self.applied_titlebar_theme = Some(self.ui.theme_mode);
         }
 
         // Compute per-mod disk sizes lazily in parallel only when the user opens Mods.

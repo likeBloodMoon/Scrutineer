@@ -43,6 +43,12 @@ pub fn semibold_family() -> FontFamily {
     FontFamily::Name("semibold".into())
 }
 
+/// Strip characters that cannot render in our bundled Inter + fallback fonts (such as
+/// Unicode format sort-hacks like `U+1D17A` or Private Use Area codepoints).
+pub fn sanitize_for_display(text: &str) -> String {
+    scrutineer_content::sanitize_display_text(text)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -44,91 +44,111 @@ impl ScrutineerUi {
 
         ui.add_space(Spacing::SM);
 
-        // Search & primary controls row
+        // Search & primary controls row — split into two clean rows when narrow so nothing clips.
+        let col_w = ui.available_width();
         let mut changed = false;
-        let search_w = (ui.available_width() - 280.0).clamp(150.0, 260.0);
-        ui.horizontal_wrapped(|ui| {
+        let show_controls =
+            |ui: &mut Ui, this: &mut Self, changed: &mut bool| match this.library_tab {
+                LibraryTab::Cars => {
+                    let brand_label = if this.parsed_query.brands.is_empty() {
+                        "Brand".to_string()
+                    } else {
+                        format!("Brand ({})", this.parsed_query.brands.len())
+                    };
+                    let brand_resp = filter_chip(
+                        ui,
+                        p,
+                        &brand_label,
+                        this.brand_picker.open || !this.parsed_query.brands.is_empty(),
+                    );
+                    this.brand_picker_anchor = brand_resp.rect.left_bottom();
+                    if brand_resp.clicked() {
+                        this.brand_picker.open = !this.brand_picker.open;
+                        if this.brand_picker.open {
+                            this.brand_picker.just_opened = true;
+                            this.brand_picker.search.clear();
+                        }
+                    }
+
+                    if filter_chip(ui, p, "Filters", this.show_more_filters).clicked() {
+                        this.show_more_filters = !this.show_more_filters;
+                    }
+
+                    let before = this.car_sort;
+                    egui::ComboBox::from_id_salt("car_sort_ui")
+                        .selected_text(this.car_sort.label())
+                        .width(120.0)
+                        .show_ui(ui, |ui| {
+                            for opt in CarSort::ALL {
+                                ui.selectable_value(&mut this.car_sort, opt, opt.label());
+                            }
+                        });
+                    *changed |= this.car_sort != before;
+
+                    if filter_chip(ui, p, "★ Favourites", this.favorites_only).clicked() {
+                        this.favorites_only = !this.favorites_only;
+                        *changed = true;
+                    }
+                }
+                LibraryTab::Tracks => {
+                    *changed |= combo_opt(
+                        ui,
+                        "country_f",
+                        "Country",
+                        &mut this.selected_country,
+                        &this.countries,
+                    );
+                    let before = this.track_sort;
+                    egui::ComboBox::from_id_salt("track_sort_ui")
+                        .selected_text(this.track_sort.label())
+                        .width(124.0)
+                        .show_ui(ui, |ui| {
+                            for opt in TrackSort::ALL {
+                                ui.selectable_value(&mut this.track_sort, opt, opt.label());
+                            }
+                        });
+                    *changed |= this.track_sort != before;
+                    if filter_chip(ui, p, "★ Favourites", this.favorites_only).clicked() {
+                        this.favorites_only = !this.favorites_only;
+                        *changed = true;
+                    }
+                }
+            };
+
+        if col_w < 610.0 {
             if search_bar(
                 ui,
                 p,
                 search_id,
                 &mut self.query,
                 txt("search-placeholder"),
-                search_w,
+                (col_w - 4.0).max(160.0),
             ) {
                 self.parsed_query = ParsedQuery::parse(&self.query);
                 changed = true;
             }
-
-            match self.library_tab {
-                LibraryTab::Cars => {
-                    // Brand picker popover button
-                    let brand_label = if self.parsed_query.brands.is_empty() {
-                        "Brand".to_string()
-                    } else {
-                        format!("Brand ({})", self.parsed_query.brands.len())
-                    };
-                    let brand_resp = filter_chip(
-                        ui,
-                        p,
-                        &brand_label,
-                        self.brand_picker.open || !self.parsed_query.brands.is_empty(),
-                    );
-                    self.brand_picker_anchor = brand_resp.rect.left_bottom();
-                    if brand_resp.clicked() {
-                        self.brand_picker.open = !self.brand_picker.open;
-                        if self.brand_picker.open {
-                            self.brand_picker.just_opened = true;
-                            self.brand_picker.search.clear();
-                        }
-                    }
-
-                    // More filters (Country flags + Year/Power/Weight sliders + Tag chips)
-                    if filter_chip(ui, p, "Filters", self.show_more_filters).clicked() {
-                        self.show_more_filters = !self.show_more_filters;
-                    }
-
-                    let before = self.car_sort;
-                    egui::ComboBox::from_id_salt("car_sort_ui")
-                        .selected_text(self.car_sort.label())
-                        .width(136.0)
-                        .show_ui(ui, |ui| {
-                            for opt in CarSort::ALL {
-                                ui.selectable_value(&mut self.car_sort, opt, opt.label());
-                            }
-                        });
-                    changed |= self.car_sort != before;
-
-                    if filter_chip(ui, p, "★ Favourites", self.favorites_only).clicked() {
-                        self.favorites_only = !self.favorites_only;
-                        changed = true;
-                    }
+            ui.add_space(Spacing::XS);
+            ui.horizontal_wrapped(|ui| {
+                ui.set_max_width(col_w);
+                show_controls(ui, self, &mut changed);
+            });
+        } else {
+            let search_w = (col_w - 390.0).clamp(180.0, 260.0);
+            ui.horizontal(|ui| {
+                if search_bar(
+                    ui,
+                    p,
+                    search_id,
+                    &mut self.query,
+                    txt("search-placeholder"),
+                    search_w,
+                ) {
+                    self.parsed_query = ParsedQuery::parse(&self.query);
+                    changed = true;
                 }
-                LibraryTab::Tracks => {
-                    changed |= combo_opt(
-                        ui,
-                        "country_f",
-                        "Country",
-                        &mut self.selected_country,
-                        &self.countries,
-                    );
-                    let before = self.track_sort;
-                    egui::ComboBox::from_id_salt("track_sort_ui")
-                        .selected_text(self.track_sort.label())
-                        .width(140.0)
-                        .show_ui(ui, |ui| {
-                            for opt in TrackSort::ALL {
-                                ui.selectable_value(&mut self.track_sort, opt, opt.label());
-                            }
-                        });
-                    changed |= self.track_sort != before;
-                    if filter_chip(ui, p, "★ Favourites", self.favorites_only).clicked() {
-                        self.favorites_only = !self.favorites_only;
-                        changed = true;
-                    }
-                }
-            }
-        });
+                show_controls(ui, self, &mut changed);
+            });
+        }
 
         // Search autocomplete suggestions when focused on search bar
         if self.library_tab == LibraryTab::Cars && ui.memory(|m| m.has_focus(search_id)) {
@@ -157,25 +177,67 @@ impl ScrutineerUi {
             }
         }
 
-        // Class chips row (with live cross-faceted counts, zero-count greyed out)
+        // Class chips row: pack into measured rows against `col_w` so chips never clip at the edge.
         if self.library_tab == LibraryTab::Cars && !self.facets.classes.is_empty() {
-            ui.add_space(Spacing::XS);
-            ui.horizontal_wrapped(|ui| {
-                for opt in &self.facets.classes {
+            let visible_classes: Vec<(String, String, bool, f32)> = self
+                .facets
+                .classes
+                .iter()
+                .filter_map(|opt| {
                     let active = self
                         .parsed_query
                         .classes
                         .iter()
                         .any(|c| c.eq_ignore_ascii_case(&opt.name));
-                    let zero = opt.count == 0 && !active;
-                    let label = format!("{} ({})", opt.name, opt.count);
-                    if facet_chip(ui, p, &label, active, zero).clicked() {
-                        self.parsed_query.toggle_class(&opt.name);
-                        self.query = self.parsed_query.to_query_string();
-                        changed = true;
+                    if !active && (opt.count == 0 || crate::filters::is_junk_tag(&opt.name)) {
+                        return None;
                     }
+                    let display = crate::filters::format_tag_label(&opt.name);
+                    let label = format!("{display} ({})", opt.count);
+                    let text_w = ui
+                        .painter()
+                        .layout_no_wrap(label.clone(), TypeScale::body(), p.text_secondary)
+                        .size()
+                        .x;
+                    Some((opt.name.clone(), label, active, text_w + 26.0))
+                })
+                .collect();
+            if !visible_classes.is_empty() {
+                ui.add_space(Spacing::XS);
+                let mut rows: Vec<Vec<usize>> = Vec::new();
+                let mut cur_row: Vec<usize> = Vec::new();
+                let mut cur_w = 0.0_f32;
+                let gap = ui.spacing().item_spacing.x;
+                for (i, (_, _, _, chip_w)) in visible_classes.iter().enumerate() {
+                    let needed = if cur_row.is_empty() {
+                        *chip_w
+                    } else {
+                        cur_w + gap + *chip_w
+                    };
+                    if !cur_row.is_empty() && needed > col_w {
+                        rows.push(std::mem::take(&mut cur_row));
+                        cur_w = *chip_w;
+                    } else {
+                        cur_w = needed;
+                    }
+                    cur_row.push(i);
                 }
-            });
+                if !cur_row.is_empty() {
+                    rows.push(cur_row);
+                }
+                for row in rows {
+                    ui.horizontal(|ui| {
+                        for i in row {
+                            let (raw_name, label, active, _) = &visible_classes[i];
+                            if facet_chip(ui, p, label, *active, false).clicked() {
+                                self.parsed_query.toggle_class(raw_name);
+                                self.query = self.parsed_query.to_query_string();
+                                changed = true;
+                            }
+                        }
+                    });
+                }
+            }
         }
 
         // Active removable filter chips directly under search/class row ("Clear all" only when active)
@@ -218,14 +280,21 @@ impl ScrutineerUi {
             self.filters_dirty = true;
         }
 
-        // Calm partial-metadata banner if any broken files exist
-        if !snap.warnings.is_empty() {
+        // Calm partial-metadata banner scoped to the active Library tab (Cars vs Tracks)
+        let tab_warnings = snap
+            .warnings
+            .iter()
+            .filter(|w| match self.library_tab {
+                LibraryTab::Cars => w.starts_with("car "),
+                LibraryTab::Tracks => w.starts_with("track "),
+            })
+            .count();
+        if tab_warnings > 0 {
             ui.add_space(Spacing::SM);
-            let n = snap.warnings.len();
-            let banner_text = if n == 1 {
+            let banner_text = if tab_warnings == 1 {
                 txt("warn-broken-metadata-one").to_string()
             } else {
-                txtf("warn-broken-metadata", &[("n", &n.to_string())])
+                txtf("warn-broken-metadata", &[("n", &tab_warnings.to_string())])
             };
             ui.horizontal(|ui| {
                 status_badge(ui, p, StatusKind::Warning, &banner_text);
@@ -484,8 +553,8 @@ impl ScrutineerUi {
                                 };
                                 visible += 1;
                                 let track = &snap.tracks[track_idx];
-                                let subtitle =
-                                    join_meta(&[&track.country, &track.city, &track.length]);
+                                let len = format_track_length(&track.length, track.length_m);
+                                let subtitle = join_meta(&[&track.country, &track.city, &len]);
                                 let tex = track.preview.as_deref().and_then(&mut *get_thumb);
                                 let resp = draw_real_card(
                                     ui,
@@ -523,7 +592,8 @@ impl ScrutineerUi {
                         let track_idx = self.filtered_tracks[pos];
                         visible += 1;
                         let track = &snap.tracks[track_idx];
-                        let subtitle = join_meta(&[&track.country, &track.city, &track.length]);
+                        let len = format_track_length(&track.length, track.length_m);
+                        let subtitle = join_meta(&[&track.country, &track.city, &len]);
                         let tex = track.preview.as_deref().and_then(&mut *get_thumb);
                         let right = if track.layouts.len() > 1 {
                             format!("{} layouts", track.layouts.len())
@@ -721,7 +791,7 @@ pub(super) fn draw_real_row(
             Pos2::new(rect.right() - Spacing::MD, rect.center().y),
             Align2::RIGHT_CENTER,
             right_meta,
-            TypeScale::mono_caption(),
+            TypeScale::caption(),
             p.text_secondary,
         );
     }

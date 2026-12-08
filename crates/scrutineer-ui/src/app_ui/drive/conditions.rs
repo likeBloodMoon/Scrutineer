@@ -180,7 +180,7 @@ impl ScrutineerUi {
             for (key, minute) in [
                 ("time-dawn", 7 * 60),
                 ("time-morning", 9 * 60),
-                ("time-noon", 13 * 60),
+                ("time-noon", 12 * 60),
                 ("time-afternoon", 15 * 60 + 30),
                 ("time-golden", 17 * 60 + 45),
                 ("time-dusk", 19 * 60),

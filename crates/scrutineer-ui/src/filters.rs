@@ -598,8 +598,10 @@ pub fn show_extended_filters(
                             .countries
                             .iter()
                             .any(|c| c.eq_ignore_ascii_case(&opt.name));
-                        let zero = opt.count == 0 && !active;
-                        if country_chip(ui, p, &opt.name, opt.count, active, zero).clicked() {
+                        if opt.count == 0 && !active {
+                            continue;
+                        }
+                        if country_chip(ui, p, &opt.name, opt.count, active, false).clicked() {
                             query.toggle_country(&opt.name);
                             changed = true;
                         }
@@ -675,8 +677,17 @@ pub fn show_extended_filters(
                 }
             });
 
-            // Tag chips (top 16 by live count)
-            if !facets.tags.is_empty() {
+            // Tag chips (hide zero-count & junk tags, normalize display casing)
+            let visible_tags: Vec<_> = facets
+                .tags
+                .iter()
+                .filter(|opt| {
+                    let active = query.tags.iter().any(|t| t.eq_ignore_ascii_case(&opt.name));
+                    active || (opt.count > 0 && !is_junk_tag(&opt.name))
+                })
+                .take(16)
+                .collect();
+            if !visible_tags.is_empty() {
                 ui.add_space(Spacing::SM);
                 ui.label(
                     RichText::new("Tags")
@@ -684,11 +695,11 @@ pub fn show_extended_filters(
                         .color(p.text_muted),
                 );
                 ui.horizontal_wrapped(|ui| {
-                    for opt in facets.tags.iter().take(16) {
+                    for opt in visible_tags {
                         let active = query.tags.iter().any(|t| t.eq_ignore_ascii_case(&opt.name));
-                        let zero = opt.count == 0 && !active;
-                        let label = format!("{} ({})", opt.name, opt.count);
-                        let resp = facet_chip(ui, p, &label, active, zero);
+                        let display = format_tag_label(&opt.name);
+                        let label = format!("{display} ({})", opt.count);
+                        let resp = facet_chip(ui, p, &label, active, false);
                         if resp.clicked() {
                             query.toggle_tag(&opt.name);
                             changed = true;
@@ -954,6 +965,94 @@ fn paint_vector_flag(ui: &Ui, rect: Rect, country: &str) {
     }
 }
 
+/// Filter out low-signal / junk mod tags (single characters, short bare numbers, meme tags).
+pub fn is_junk_tag(raw: &str) -> bool {
+    let t = raw.trim().trim_start_matches('#').trim();
+    if t.chars().count() <= 1 {
+        return true;
+    }
+    if t.len() <= 2 && t.chars().all(|c| c.is_ascii_digit()) {
+        return true;
+    }
+    if !t.chars().any(|c| c.is_alphanumeric()) {
+        return true;
+    }
+    matches!(
+        t.to_ascii_lowercase().as_str(),
+        "memes" | "meme" | "test" | "none" | "n/a" | "wip" | "todo" | "misc" | "other"
+    )
+}
+
+/// Normalize tag/class display spelling and casing (`"gt3"` → `"GT3"`, `"race"` → `"Race"`,
+/// `"street drift"` → `"Street Drift"`).
+pub fn format_tag_label(raw: &str) -> String {
+    let cleaned = raw.trim().trim_start_matches('#').trim();
+    if cleaned.is_empty() {
+        return String::new();
+    }
+    cleaned
+        .split_whitespace()
+        .map(|word| {
+            let lower = word.to_ascii_lowercase();
+            if matches!(
+                lower.as_str(),
+                "gt" | "gt1"
+                    | "gt2"
+                    | "gt3"
+                    | "gt4"
+                    | "gte"
+                    | "gtlm"
+                    | "f1"
+                    | "f2"
+                    | "f3"
+                    | "f4"
+                    | "lmp"
+                    | "lmp1"
+                    | "lmp2"
+                    | "lmh"
+                    | "lmdh"
+                    | "dtm"
+                    | "wtcc"
+                    | "btcc"
+                    | "tcr"
+                    | "wrc"
+                    | "nascar"
+                    | "jdm"
+                    | "awd"
+                    | "rwd"
+                    | "fwd"
+                    | "ev"
+                    | "suv"
+                    | "amg"
+                    | "bmw"
+                    | "v8"
+                    | "v10"
+                    | "v12"
+                    | "drs"
+                    | "kers"
+                    | "csp"
+                    | "ac"
+                    | "gp"
+                    | "usa"
+                    | "uk"
+            ) {
+                lower.to_ascii_uppercase()
+            } else {
+                let mut chars = lower.chars();
+                match chars.next() {
+                    Some(first) => {
+                        let mut s = first.to_uppercase().to_string();
+                        s.push_str(chars.as_str());
+                        s
+                    }
+                    None => String::new(),
+                }
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 fn truncate_label(s: &str, max: usize) -> String {
     if s.chars().count() <= max {
         s.to_string()
@@ -961,5 +1060,24 @@ fn truncate_label(s: &str, max: usize) -> String {
         let mut out: String = s.chars().take(max.saturating_sub(1)).collect();
         out.push('…');
         out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn normalizes_tag_labels_and_filters_junk() {
+        assert!(is_junk_tag("5"));
+        assert!(is_junk_tag("memes"));
+        assert!(is_junk_tag("#"));
+        assert!(!is_junk_tag("gt3"));
+        assert!(!is_junk_tag("street drift"));
+
+        assert_eq!(format_tag_label("#gt3"), "GT3");
+        assert_eq!(format_tag_label("race"), "Race");
+        assert_eq!(format_tag_label("street drift"), "Street Drift");
+        assert_eq!(format_tag_label("awd"), "AWD");
     }
 }

@@ -30,7 +30,7 @@ pub fn show_dyno_chart(
     let max_nm = torque.iter().map(|(_, y)| *y).fold(0.0_f32, f32::max);
     let max_y = max_bhp.max(max_nm).max(1.0) * 1.1;
 
-    let desired = Vec2::new(ui.available_width(), 144.0);
+    let desired = Vec2::new(ui.available_width(), 156.0);
     let (outer_rect, response) = ui.allocate_exact_size(desired, Sense::hover());
     let painter = ui.painter();
 
@@ -43,7 +43,7 @@ pub fn show_dyno_chart(
     );
 
     let plot = Rect::from_min_max(
-        Pos2::new(outer_rect.left() + 12.0, outer_rect.top() + 24.0),
+        Pos2::new(outer_rect.left() + 40.0, outer_rect.top() + 26.0),
         Pos2::new(outer_rect.right() - 12.0, outer_rect.bottom() - 20.0),
     );
     if plot.width() <= 10.0 || plot.height() <= 10.0 {
@@ -57,16 +57,24 @@ pub fn show_dyno_chart(
             [Pos2::new(plot.left(), y), Pos2::new(plot.right(), y)],
             Stroke::new(1.0, p.border_subtle),
         );
+        let tick_val = (t * max_y).round() as i32;
+        painter.text(
+            Pos2::new(plot.left() - 6.0, y),
+            Align2::RIGHT_CENTER,
+            format!("{tick_val}"),
+            TypeScale::mono_caption(),
+            p.text_muted,
+        );
     }
 
-    let legend_y = outer_rect.top() + 12.0;
-    let mut lx = plot.left();
+    let legend_y = outer_rect.top() + 13.0;
+    let mut lx = outer_rect.left() + 12.0;
     if max_bhp > 0.0 {
         painter.circle_filled(Pos2::new(lx + 4.0, legend_y), 3.5, p.accent_text);
         painter.text(
             Pos2::new(lx + 11.0, legend_y),
             Align2::LEFT_CENTER,
-            format!("Power {max_bhp:.0} bhp"),
+            format!("Curve {max_bhp:.0} bhp"),
             TypeScale::mono_caption(),
             p.text_primary,
         );
@@ -77,9 +85,18 @@ pub fn show_dyno_chart(
         painter.text(
             Pos2::new(lx + 11.0, legend_y),
             Align2::LEFT_CENTER,
-            format!("Torque {max_nm:.0} Nm"),
+            format!("{max_nm:.0} Nm"),
             TypeScale::mono_caption(),
             p.text_primary,
+        );
+    }
+    if outer_rect.width() >= 300.0 {
+        painter.text(
+            Pos2::new(outer_rect.right() - 12.0, legend_y),
+            Align2::RIGHT_CENTER,
+            "power.lut",
+            TypeScale::caption(),
+            p.text_muted,
         );
     }
 

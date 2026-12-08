@@ -233,9 +233,34 @@ impl ScrutineerUi {
                         let rect =
                             Rect::from_min_size(slot.min + Vec2::new(0.0, 2.0), Vec2::new(TW, TH));
                         let rounding = CornerRadius::same(Radius::MD);
-                        ui.painter().rect_filled(rect, rounding, p.bg_elevated);
+                        let is_light = self.theme_mode == crate::ThemeMode::Light;
+                        ui.painter().rect_filled(
+                            rect,
+                            rounding,
+                            if is_light {
+                                p.bg_surface
+                            } else {
+                                p.bg_elevated
+                            },
+                        );
+                        if is_light {
+                            ui.painter().rect_stroke(
+                                rect,
+                                rounding,
+                                Stroke::new(1.0, p.border_subtle),
+                                StrokeKind::Inside,
+                            );
+                        }
                         if let Some(tex) = layout.outline.as_deref().and_then(&mut *get_thumb) {
-                            paint_fitted(ui.painter(), rect.shrink(6.0), &tex, p.text_primary);
+                            let tint = if is_light {
+                                Color32::from_rgb(0x0B, 0x10, 0x1B)
+                            } else {
+                                p.text_primary
+                            };
+                            paint_fitted(ui.painter(), rect.shrink(6.0), &tex, tint);
+                            if is_light {
+                                paint_fitted(ui.painter(), rect.shrink(6.0), &tex, tint);
+                            }
                         } else {
                             let g = one_line(
                                 ui,
