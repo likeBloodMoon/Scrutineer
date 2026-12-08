@@ -202,8 +202,8 @@ fn check_rules(req: &DriveRequest, engine: Engine, ini_text: &str) {
     if req.time_of_day_min / 60 == 21 {
         let evening = scrutineer_launch::road_temperature(18 * 60, ambient as f32, 1.0);
         assert!(
-            (ambient..=evening.round() as i32).contains(&road),
-            "night road {road} not between air {ambient} and 18:00 road {evening}"
+            (ambient - 2..=evening.round() as i32).contains(&road),
+            "night road {road} not between air-2 and 18:00 road {evening}"
         );
     } else {
         assert!(road > ambient, "day road {road} <= air {ambient}");

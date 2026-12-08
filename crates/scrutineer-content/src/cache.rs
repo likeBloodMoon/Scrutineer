@@ -15,7 +15,7 @@ type Mtime = (i64, i64);
 
 /// Bump whenever `Car`/`Track` or the fingerprint inputs change, so old rows are discarded
 /// instead of being served with silently defaulted fields.
-const CACHE_SCHEMA_VERSION: i64 = 3;
+const CACHE_SCHEMA_VERSION: i64 = 4;
 
 /// Scan Assetto Corsa content using an SQLite cache keyed by a metadata fingerprint.
 /// Unchanged car/track folders load directly from SQLite without parsing `ui_*.json`.
@@ -63,6 +63,7 @@ pub fn scan_library_cached(paths: &AcPaths, db_path: &Path) -> ScanReport {
                 }
                 cars.push(car);
             }
+            ItemOutcome::Skip => {}
             ItemOutcome::Warn(w) => warnings.push(w),
         }
     }
@@ -81,6 +82,7 @@ pub fn scan_library_cached(paths: &AcPaths, db_path: &Path) -> ScanReport {
                 }
                 tracks.push(track);
             }
+            ItemOutcome::Skip => {}
             ItemOutcome::Warn(w) => warnings.push(w),
         }
     }
@@ -115,6 +117,7 @@ pub fn scan_library_cached(paths: &AcPaths, db_path: &Path) -> ScanReport {
 enum ItemOutcome<T> {
     Hit(T),
     Scanned(T, Mtime),
+    Skip,
     Warn(String),
 }
 
@@ -135,7 +138,8 @@ fn resolve_car(
         return ItemOutcome::Hit(car);
     }
     match scan_car(dir) {
-        Ok(car) => ItemOutcome::Scanned(car, mtime),
+        Ok(Some(car)) => ItemOutcome::Scanned(car, mtime),
+        Ok(None) => ItemOutcome::Skip,
         Err(w) => ItemOutcome::Warn(w),
     }
 }
@@ -157,7 +161,8 @@ fn resolve_track(
         return ItemOutcome::Hit(track);
     }
     match scan_track(dir) {
-        Ok(track) => ItemOutcome::Scanned(track, mtime),
+        Ok(Some(track)) => ItemOutcome::Scanned(track, mtime),
+        Ok(None) => ItemOutcome::Skip,
         Err(w) => ItemOutcome::Warn(w),
     }
 }

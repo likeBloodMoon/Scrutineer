@@ -153,9 +153,16 @@ pub fn load_cached_servers(cache_path: &Path) -> Option<Vec<ServerInfo>> {
     if servers.is_empty() {
         return None;
     }
-    servers
-        .par_iter_mut()
-        .for_each(ServerInfo::populate_search_haystack);
+    servers.par_iter_mut().for_each(|s| {
+        let (clean, hint_port) = split_cm_port_hint(&s.name);
+        s.name = clean;
+        if s.cport == 0
+            && let Some(p) = hint_port
+        {
+            s.cport = p;
+        }
+        s.populate_search_haystack();
+    });
     Some(servers)
 }
 
@@ -490,10 +497,15 @@ pub fn check_missing_content<S: Borrow<str> + Eq + Hash>(
 
 pub fn parse_lobby_json(raw: &str) -> Result<Vec<ServerInfo>, serde_json::Error> {
     let items: Vec<RawLobbyServer> = serde_json::from_str(raw)?;
-    Ok(items
-        .into_iter()
-        .map(|r| r.into_server_info(None, None))
-        .collect())
+    let mut seen = HashSet::with_capacity(items.len());
+    let mut out = Vec::with_capacity(items.len());
+    for r in items {
+        let info = r.into_server_info(None, None);
+        if seen.insert((info.ip.clone(), info.cport)) {
+            out.push(info);
+        }
+    }
+    Ok(out)
 }
 
 /// Parse AC's track string — handling `"track-layout"`, `"csp/<ver>/../track-layout"`,
@@ -515,11 +527,30 @@ pub fn parse_track_spec(raw: &str) -> (String, String, Option<u32>) {
     (track, layout, min_csp)
 }
 
-/// Strip non-printable ASCII control characters (e.g. `\u{0004}` used to force-sort server names)
-/// that otherwise render as missing-glyph boxes.
+/// Strip non-printable ASCII control characters (e.g. `\u{0004}`) AND Content Manager's
+/// `ⓘ<port>` HTTP-port hint suffix (`"assettocis.com ⓘ18000"` → `("assettocis.com", Some(18000))`).
+pub fn split_cm_port_hint(raw: &str) -> (String, Option<u16>) {
+    let no_ctrl: String = raw.chars().filter(|c| !c.is_control()).collect();
+    // Look for Unicode CIRCLED LATIN SMALL LETTER I (`ⓘ`, U+24D8) followed by port digits.
+    if let Some(pos) = no_ctrl.find('\u{24D8}') {
+        let before = no_ctrl[..pos].trim_end();
+        let after = &no_ctrl[pos + '\u{24D8}'.len_utf8()..];
+        let digits: String = after.chars().take_while(|c| c.is_ascii_digit()).collect();
+        let parsed_port = digits.parse::<u16>().ok();
+        let tail = after[digits.len()..].trim_start();
+        let cleaned = if tail.is_empty() {
+            before.trim().to_string()
+        } else {
+            format!("{before} {tail}").trim().to_string()
+        };
+        return (cleaned, parsed_port);
+    }
+    (no_ctrl.trim().to_string(), None)
+}
+
+/// Strip non-printable control characters and CM `ⓘ<port>` hints from server names.
 pub fn clean_server_name(raw: &str) -> String {
-    let cleaned: String = raw.chars().filter(|c| !c.is_control()).collect();
-    cleaned.trim().to_string()
+    split_cm_port_hint(raw).0
 }
 
 /// Split AC's `"track-layout"` format (`ks_nordschleife-touristenfahrten`) into `(track, layout)`.
@@ -569,8 +600,9 @@ impl RawLobbyServer {
         } else {
             self.ip
         };
+        let (clean_name, hint_port) = split_cm_port_hint(&self.name);
         let cport = if self.cport == 0 {
-            fallback_cport.unwrap_or(8081)
+            hint_port.or(fallback_cport).unwrap_or(8081)
         } else {
             self.cport
         };
@@ -581,7 +613,7 @@ impl RawLobbyServer {
             port: self.port,
             cport,
             tport: self.tport,
-            name: clean_server_name(&self.name),
+            name: clean_name,
             track_raw: self.track,
             track_id,
             layout_id,
@@ -690,5 +722,10 @@ mod tests {
             details.download_links.get("track").map(String::as_str),
             Some("https://example.com/track.zip")
         );
+
+        // CM `ⓘ<port>` port-hint stripping and parsing
+        let (clean, port) = split_cm_port_hint("AC CIS | Saint-Petersburg | assettocis.com ⓘ18000");
+        assert_eq!(clean, "AC CIS | Saint-Petersburg | assettocis.com");
+        assert_eq!(port, Some(18000));
     }
 }

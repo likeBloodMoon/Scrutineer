@@ -44,8 +44,8 @@ pub fn scan_library_sequential(paths: &AcPaths) -> ScanReport {
 }
 
 fn finish_report(
-    car_results: Vec<Result<Car, String>>,
-    track_results: Vec<Result<Track, String>>,
+    car_results: Vec<Result<Option<Car>, String>>,
+    track_results: Vec<Result<Option<Track>, String>>,
     start: Instant,
 ) -> ScanReport {
     let mut cars = Vec::with_capacity(car_results.len());
@@ -54,13 +54,15 @@ fn finish_report(
 
     for res in car_results {
         match res {
-            Ok(car) => cars.push(car),
+            Ok(Some(car)) => cars.push(car),
+            Ok(None) => {}
             Err(warn) => warnings.push(warn),
         }
     }
     for res in track_results {
         match res {
-            Ok(track) => tracks.push(track),
+            Ok(Some(track)) => tracks.push(track),
+            Ok(None) => {}
             Err(warn) => warnings.push(warn),
         }
     }
@@ -98,14 +100,26 @@ pub(crate) fn list_subdirs(dir: &Path) -> Vec<PathBuf> {
         .collect()
 }
 
-pub(crate) fn scan_car(car_dir: &Path) -> Result<Car, String> {
+pub(crate) fn scan_car(car_dir: &Path) -> Result<Option<Car>, String> {
     let id = file_name_string(car_dir);
     let ui_dir = car_dir.join("ui");
     let ui_json_path = ui_dir.join("ui_car.json");
+    if !ui_json_path.is_file() {
+        // Empty official Kunos DLC stub (unowned / uninstalled DLC): ignore silently.
+        if is_uninstalled_dlc_stub(car_dir, &id) {
+            return Ok(None);
+        }
+        if car_dir.join("skins").is_dir() && !has_car_model_files(car_dir) {
+            return Err(format!(
+                "car '{id}': Missing ui/ui_car.json (skins only — base car not installed)"
+            ));
+        }
+        return Err(format!("car '{id}': Missing ui/ui_car.json"));
+    }
     let raw = read_text(&ui_json_path)
-        .map_err(|e| format!("car '{id}': cannot read ui/ui_car.json ({e})"))?;
+        .map_err(|_| format!("car '{id}': Could not read ui/ui_car.json"))?;
     let meta: RawUiCar =
-        parse_lenient(&raw).map_err(|e| format!("car '{id}': invalid ui/ui_car.json ({e})"))?;
+        parse_lenient(&raw).map_err(|_| format!("car '{id}': Invalid JSON in ui/ui_car.json"))?;
 
     let skins = scan_skins(&car_dir.join("skins"));
     let preview = skins
@@ -115,10 +129,10 @@ pub(crate) fn scan_car(car_dir: &Path) -> Result<Car, String> {
     let badge = first_existing(&ui_dir, &["badge.png"]);
 
     let name = non_empty(meta.name).unwrap_or_else(|| id.clone());
-    let brand = meta.brand.unwrap_or_default().trim().to_string();
-    let class = meta.class.unwrap_or_default().trim().to_string();
-    let country = meta.country.unwrap_or_default().trim().to_string();
-    let author = meta.author.unwrap_or_default().trim().to_string();
+    let brand = sanitize_display_text(meta.brand.as_deref().unwrap_or_default());
+    let class = sanitize_display_text(meta.class.as_deref().unwrap_or_default());
+    let country = sanitize_display_text(meta.country.as_deref().unwrap_or_default());
+    let author = sanitize_display_text(meta.author.as_deref().unwrap_or_default());
     let year = non_empty(meta.year);
     let year_num = year
         .as_deref()
@@ -131,7 +145,7 @@ pub(crate) fn scan_car(car_dir: &Path) -> Result<Car, String> {
         .collect();
     let search_text = build_search_text(&[&name, &brand, &class, &country, &author, &id], &tags);
 
-    Ok(Car {
+    Ok(Some(Car {
         id,
         dir: car_dir.to_path_buf(),
         name,
@@ -150,7 +164,30 @@ pub(crate) fn scan_car(car_dir: &Path) -> Result<Car, String> {
         preview,
         badge,
         search_text,
-    })
+    }))
+}
+
+fn is_uninstalled_dlc_stub(dir: &Path, id: &str) -> bool {
+    let is_ks = id.starts_with("ks_");
+    let has_entries = fs::read_dir(dir)
+        .map(|mut rd| rd.next().is_some())
+        .unwrap_or(false);
+    is_ks && !has_entries
+}
+
+fn has_car_model_files(dir: &Path) -> bool {
+    if dir.join("data.acd").is_file() || dir.join("data").is_dir() {
+        return true;
+    }
+    fs::read_dir(dir)
+        .map(|rd| {
+            rd.flatten().any(|e| {
+                e.path()
+                    .extension()
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case("kn5"))
+            })
+        })
+        .unwrap_or(false)
 }
 
 fn scan_skins(skins_dir: &Path) -> Vec<Skin> {
@@ -171,7 +208,7 @@ fn scan_skins(skins_dir: &Path) -> Vec<Skin> {
         .collect()
 }
 
-pub(crate) fn scan_track(track_dir: &Path) -> Result<Track, String> {
+pub(crate) fn scan_track(track_dir: &Path) -> Result<Option<Track>, String> {
     let id = file_name_string(track_dir);
     let ui_dir = track_dir.join("ui");
     let root_json = ui_dir.join("ui_track.json");
@@ -195,7 +232,8 @@ pub(crate) fn scan_track(track_dir: &Path) -> Result<Track, String> {
             let length = meta.length.clone().unwrap_or_default();
             let pitboxes = meta.pitboxes.clone().unwrap_or_default();
             let preview = first_existing(&ldir, &["preview.png", "preview.jpg"]);
-            let outline = first_existing(&ldir, &["outline_cropped.png", "outline.png"]);
+            let outline = first_existing(&ldir, &["outline.png", "outline_cropped.png"])
+                .or_else(|| first_existing(&track_dir.join(&lid), &["map.png"]));
             layouts.push(TrackLayout {
                 id: lid,
                 name: lname,
@@ -215,10 +253,10 @@ pub(crate) fn scan_track(track_dir: &Path) -> Result<Track, String> {
     // A broken root `ui_track.json` is not fatal when at least one layout parsed.
     let root_meta = if root_json.is_file() {
         let parsed = read_text(&root_json)
-            .map_err(|e| format!("track '{id}': cannot read ui/ui_track.json ({e})"))
+            .map_err(|_| format!("track '{id}': Could not read ui/ui_track.json"))
             .and_then(|raw| {
                 parse_lenient::<RawUiTrack>(&raw)
-                    .map_err(|e| format!("track '{id}': invalid ui/ui_track.json ({e})"))
+                    .map_err(|_| format!("track '{id}': Invalid JSON in ui/ui_track.json"))
             });
         match parsed {
             Ok(meta) => Some(meta),
@@ -229,18 +267,22 @@ pub(crate) fn scan_track(track_dir: &Path) -> Result<Track, String> {
         None
     };
 
-    let meta = root_meta
-        .or(first_layout_meta)
-        .ok_or_else(|| format!("track '{id}': no valid ui_track.json found"))?;
+    let Some(meta) = root_meta.or(first_layout_meta) else {
+        if is_uninstalled_dlc_stub(track_dir, &id) {
+            return Ok(None);
+        }
+        return Err(format!("track '{id}': Missing ui/ui_track.json"));
+    };
 
     let preview = first_existing(&ui_dir, &["preview.png", "preview.jpg"])
         .or_else(|| layouts.iter().find_map(|l| l.preview.clone()));
-    let outline = first_existing(&ui_dir, &["outline_cropped.png", "outline.png"])
+    let outline = first_existing(&ui_dir, &["outline.png", "outline_cropped.png"])
+        .or_else(|| first_existing(track_dir, &["map.png"]))
         .or_else(|| layouts.iter().find_map(|l| l.outline.clone()));
 
     let name = non_empty(meta.name).unwrap_or_else(|| id.clone());
-    let country = meta.country.unwrap_or_default().trim().to_string();
-    let city = meta.city.unwrap_or_default().trim().to_string();
+    let country = sanitize_display_text(meta.country.as_deref().unwrap_or_default());
+    let city = sanitize_display_text(meta.city.as_deref().unwrap_or_default());
     let length = meta.length.unwrap_or_default();
     let pitboxes = meta.pitboxes.unwrap_or_default();
     let tags: Vec<String> = meta
@@ -250,7 +292,7 @@ pub(crate) fn scan_track(track_dir: &Path) -> Result<Track, String> {
         .collect();
     let search_text = build_search_text(&[&name, &country, &city, &id], &tags);
 
-    Ok(Track {
+    Ok(Some(Track {
         id,
         dir: track_dir.to_path_buf(),
         name,
@@ -266,7 +308,7 @@ pub(crate) fn scan_track(track_dir: &Path) -> Result<Track, String> {
         preview,
         outline,
         search_text,
-    })
+    }))
 }
 
 fn first_existing(dir: &Path, candidates: &[&str]) -> Option<PathBuf> {
@@ -279,8 +321,33 @@ fn file_name_string(path: &Path) -> String {
         .unwrap_or_default()
 }
 
+/// Strip invisible sort-hack characters (e.g. U+1D17A used by mod packs), control
+/// chars, Private Use Area glyphs, and replacement boxes so names never render as tofu.
+pub fn sanitize_display_text(s: &str) -> String {
+    s.chars()
+        .filter(|&c| {
+            !c.is_control()
+                && !matches!(
+                    c,
+                    '\u{200B}'..='\u{200F}'
+                        | '\u{202A}'..='\u{202E}'
+                        | '\u{2060}'..='\u{206F}'
+                        | '\u{E000}'..='\u{F8FF}'
+                        | '\u{FE00}'..='\u{FE0F}'
+                        | '\u{FEFF}'
+                        | '\u{FFFD}'
+                        | '\u{1D173}'..='\u{1D17A}'
+                        | '\u{F0000}'..='\u{10FFFF}'
+                )
+        })
+        .collect::<String>()
+        .trim()
+        .to_string()
+}
+
 fn non_empty(opt: Option<String>) -> Option<String> {
-    opt.map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
+    opt.map(|s| sanitize_display_text(&s))
+        .filter(|s| !s.is_empty())
 }
 
 /// Extract the first decimal number from strings like `"520 bhp"`, `"1,240kg"`, `"5.891 km"`.
@@ -343,13 +410,21 @@ fn decode_cp1252(bytes: &[u8]) -> String {
         .collect()
 }
 
-fn parse_length_meters(s: &str) -> Option<f32> {
+/// Parse an AC track length string (`"150km"`, `"5281 m"`, `"4.592 m"`, `"6.299 Km"`, `"4655"`,
+/// `"6.213km"`) into metres. Values under 100 with unit `"m"` or no unit are treated as kilometres
+/// (a common modder typo like `"4.592 m"`).
+pub fn parse_length_meters(s: &str) -> Option<f32> {
     let num = parse_first_number(s)?;
+    if num <= 0.0 {
+        return None;
+    }
     let lower = s.to_ascii_lowercase();
-    if lower.contains("km") && num < 200.0 {
+    if lower.contains("km") {
         Some(num * 1000.0)
-    } else if lower.contains("mi") && num < 200.0 {
+    } else if lower.contains("mi") {
         Some(num * 1609.34)
+    } else if num < 100.0 {
+        Some(num * 1000.0)
     } else {
         Some(num)
     }
@@ -612,6 +687,48 @@ line2","tags":["gt3",],}"#,
         assert_eq!(parse_first_number("n/a"), None);
         assert_eq!(parse_length_meters("5,8 km"), Some(5800.0));
         assert_eq!(parse_length_meters("7.004 km"), Some(7004.0));
+        assert_eq!(parse_length_meters("150km"), Some(150_000.0));
+        assert_eq!(parse_length_meters("5281 m"), Some(5281.0));
+        assert_eq!(parse_length_meters("4300m"), Some(4300.0));
+        assert_eq!(parse_length_meters("4.592 m"), Some(4592.0));
+        assert_eq!(parse_length_meters("6.299 Km"), Some(6299.0));
+        assert_eq!(parse_length_meters("4655"), Some(4655.0));
+        assert_eq!(parse_length_meters("10000"), Some(10000.0));
+        assert_eq!(parse_length_meters("6.213km"), Some(6213.0));
+    }
+
+    #[test]
+    fn skips_empty_kunos_dlc_folders_without_warning() {
+        let unique = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("scrutineer_dlc_test_{unique}"));
+        fs::create_dir_all(root.join("content/cars/ks_ferrari_488_gt3_2020")).unwrap();
+        fs::create_dir_all(root.join("content/cars/urd_skins_only/skins/red")).unwrap();
+        fs::create_dir_all(root.join("content/tracks")).unwrap();
+
+        let paths = AcPaths::from_install_dir(root.clone()).unwrap();
+        let report = scan_library(&paths);
+        assert!(report.cars.is_empty());
+        assert_eq!(report.warnings.len(), 1, "{:?}", report.warnings);
+        assert!(report.warnings[0].contains("urd_skins_only"));
+        assert!(report.warnings[0].contains("Missing ui/ui_car.json"));
+        assert!(!report.warnings[0].contains("os error"));
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn sanitizes_invisible_sort_hack_and_pua_characters() {
+        assert_eq!(
+            sanitize_display_text("\u{1D17A}Mazda 3 | No Hesi Traffic"),
+            "Mazda 3 | No Hesi Traffic"
+        );
+        assert_eq!(
+            sanitize_display_text("\u{E001}\u{FEFF} McLaren P1™ "),
+            "McLaren P1™"
+        );
     }
 
     #[test]

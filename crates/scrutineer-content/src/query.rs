@@ -1,8 +1,7 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
 
-use nucleo_matcher::pattern::{CaseMatching, Normalization, Pattern};
-use nucleo_matcher::{Config, Matcher, Utf32Str};
+use nucleo_matcher::{Config, Matcher};
 
 use crate::model::Car;
 use crate::search::{CarSort, cmp_opt_f32_asc, cmp_opt_f32_desc};
@@ -356,8 +355,6 @@ pub fn evaluate_car_query(
 ) -> (Vec<usize>, FacetCounts) {
     debug_assert_eq!(cars.len(), car_brands.len());
     let free = query.free_text();
-    let pattern = (!free.is_empty())
-        .then(|| Pattern::parse(&free, CaseMatching::Ignore, Normalization::Smart));
     let mut matcher = Matcher::new(Config::DEFAULT);
     let mut buf = Vec::with_capacity(256);
 
@@ -442,16 +439,20 @@ pub fn evaluate_car_query(
         if !matches_ranges(car, query) {
             continue;
         }
-        let text_score = match &pattern {
-            Some(pat) => {
-                buf.clear();
-                let hay = Utf32Str::new(&car.search_text, &mut buf);
-                let Some(s) = pat.score(hay, &mut matcher) else {
-                    continue;
-                };
-                s
-            }
-            None => 0,
+        let text_score = if !free.is_empty() {
+            let Some(s) = crate::search::score_query_match(
+                &free,
+                &car.name,
+                &car.id,
+                &car.search_text,
+                &mut matcher,
+                &mut buf,
+            ) else {
+                continue;
+            };
+            s
+        } else {
+            0
         };
 
         let match_brand = brand_keys.is_empty() || brand_keys.iter().any(|k| k == brand_key);
@@ -514,7 +515,7 @@ pub fn evaluate_car_query(
         }
     }
 
-    if pattern.is_some() {
+    if !free.is_empty() {
         scored.sort_unstable_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
     } else {
         sort_car_indices(&mut scored, cars, sort);

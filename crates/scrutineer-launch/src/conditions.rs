@@ -180,9 +180,8 @@ pub fn preset_for_type(presets: &[WeatherPreset], weather_type: i32) -> Option<&
 
 /// Road temperature (°C) for a time of day, air temperature and weather coefficient.
 ///
-/// Daytime curve peaks in the early afternoon; at night (outside 08:00–18:00) the road
-/// temperature is interpolated linearly between the 18:00 and next-morning 08:00 values.
-/// This follows the model Content Manager uses, so sessions feel the same in either launcher.
+/// Daytime curve peaks in the early afternoon; after 18:00 the asphalt radiates heat rapidly
+/// down to roughly ambient (or ~1 °C cooler deep into the night), matching real-world night tracks.
 pub fn road_temperature(time_of_day_min: u32, ambient_c: f32, weather_coeff: f32) -> f32 {
     const DAY_START: f32 = 8.0 * 60.0;
     const DAY_END: f32 = 18.0 * 60.0;
@@ -205,14 +204,28 @@ pub fn road_temperature(time_of_day_min: u32, ambient_c: f32, weather_coeff: f32
     if (DAY_START..=DAY_END).contains(&m) {
         return day(m);
     }
-    let (at_end, at_start) = (day(DAY_END), day(DAY_START));
-    let since_end = if m > DAY_END {
-        m - DAY_END
+    let at_end = day(DAY_END);
+    let since_end_h = if m > DAY_END {
+        (m - DAY_END) / 60.0
     } else {
-        m + 24.0 * 60.0 - DAY_END
+        (m + 24.0 * 60.0 - DAY_END) / 60.0
     };
-    let night_len = 24.0 * 60.0 - (DAY_END - DAY_START);
-    at_end + (at_start - at_end) * since_end / night_len
+    // Radiative cooling toward slightly below ambient (~1 °C cooler once dark).
+    let night_floor = if weather_coeff < 0.0 {
+        at_end.min(ambient_c - 1.5)
+    } else {
+        ambient_c - 1.0
+    };
+    let cooled = night_floor + (at_end - night_floor) * (-since_end_h * 0.85).exp();
+    // Gently warm back up in the last 90 minutes before 08:00 dawn.
+    let before_dawn_h = (14.0 - since_end_h).max(0.0);
+    if before_dawn_h < 1.5 {
+        let t = 1.0 - before_dawn_h / 1.5;
+        let at_start = day(DAY_START);
+        cooled + (at_start - cooled) * t * t
+    } else {
+        cooled
+    }
 }
 
 /// Minimal INI lookup: value of `key` in `[section]`, with `;` comments stripped.
@@ -309,13 +322,14 @@ mod tests {
         assert!(morning < noon);
         // Wet weather keeps the road cooler than the air.
         assert!(road_temperature(13 * 60, 26.0, -0.2) < 26.0);
-        // Night interpolates smoothly between 18:00 and 08:00 values.
-        let late = road_temperature(23 * 60, 26.0, 1.0);
-        let (dusk, dawn) = (
-            road_temperature(18 * 60, 26.0, 1.0),
-            road_temperature(8 * 60, 26.0, 1.0),
+        // At night (22:00 / 23:00), road cools down to ~ambient or slightly cooler.
+        let night22 = road_temperature(22 * 60, 24.0, 1.0);
+        assert!(
+            (22.5..=24.5).contains(&night22),
+            "22:00 road temp should be near or slightly below 24°C air, got {night22}"
         );
-        assert!(late <= dusk.max(dawn) && late >= dusk.min(dawn));
+        let late = road_temperature(23 * 60, 26.0, 1.0);
+        assert!((24.5..=26.0).contains(&late), "23:00 road temp: {late}");
     }
 
     #[test]
