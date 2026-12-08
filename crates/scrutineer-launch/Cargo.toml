@@ -5,6 +5,8 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
-scrutineer-paths = { path = "../scrutineer-paths" }
 serde.workspace = true
 serde_json.workspace = true
+
+[target.'cfg(not(windows))'.dependencies]
+scrutineer-paths = { path = "../scrutineer-paths" }

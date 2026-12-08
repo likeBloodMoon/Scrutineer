@@ -72,10 +72,8 @@ pub(super) fn rank_command_palette(query: &str, cars: &[Car], tracks: &[Track]) 
 fn parse_warning_folder(warning: &str, ac_dir: &Path) -> Option<PathBuf> {
     let (sub, rest) = if let Some(r) = warning.strip_prefix("car '") {
         ("cars", r)
-    } else if let Some(r) = warning.strip_prefix("track '") {
-        ("tracks", r)
     } else {
-        return None;
+        ("tracks", warning.strip_prefix("track '")?)
     };
     let id = rest.split('\'').next()?;
     if id.is_empty() || id.contains("..") || id.contains('/') || id.contains('\\') {
