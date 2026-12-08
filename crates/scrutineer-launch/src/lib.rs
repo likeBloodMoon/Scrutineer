@@ -760,15 +760,203 @@ fn spawn_game(install_dir: &Path, exe: &Path) -> Result<RunningGame, LaunchError
     Ok(RunningGame { child, started })
 }
 
+/// A discovered Proton compatibility tool installation on Linux.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProtonInstallation {
+    pub name: String,
+    pub binary: PathBuf,
+}
+
+/// Discover Proton installations across the given Steam `common/` and `compatibilitytools.d/` directories.
+/// Sorted with newest/preferred Proton builds first (`Proton - Experimental`, highest `Proton X.Y`, then custom tools).
+pub fn discover_proton_installations_in(
+    common_dirs: &[PathBuf],
+    compat_tool_dirs: &[PathBuf],
+) -> Vec<ProtonInstallation> {
+    let mut found: Vec<ProtonInstallation> = Vec::new();
+    let mut seen_bins = std::collections::HashSet::new();
+
+    for dir in common_dirs.iter().chain(compat_tool_dirs.iter()) {
+        let Ok(entries) = fs::read_dir(dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if !path.is_dir() {
+                continue;
+            }
+            let bin = path.join("proton");
+            if !bin.is_file() {
+                continue;
+            }
+            let key = fs::canonicalize(&bin).unwrap_or_else(|_| bin.clone());
+            if !seen_bins.insert(key) {
+                continue;
+            }
+            let name = entry.file_name().to_string_lossy().into_owned();
+            found.push(ProtonInstallation { name, binary: bin });
+        }
+    }
+
+    found.sort_by(|a, b| {
+        proton_rank(&b.name)
+            .cmp(&proton_rank(&a.name))
+            .then_with(|| a.name.cmp(&b.name))
+    });
+    found
+}
+
+fn proton_rank(name: &str) -> (u8, u32, u32) {
+    let lower = name.to_ascii_lowercase();
+    if lower == "proton - experimental" || lower == "proton experimental" {
+        return (4, u32::MAX, 0);
+    }
+    if lower.starts_with("proton") && lower.contains("hotfix") {
+        return (3, u32::MAX, 0);
+    }
+    if let Some(rest) = lower.strip_prefix("proton ") {
+        let mut nums = rest
+            .split(|c: char| !c.is_ascii_digit())
+            .filter(|s| !s.is_empty())
+            .filter_map(|s| s.parse::<u32>().ok());
+        if let Some(major) = nums.next() {
+            let minor = nums.next().unwrap_or(0);
+            let is_beta = u32::from(!lower.contains("beta"));
+            return (2, major * 100 + minor, is_beta);
+        }
+    }
+    if lower.starts_with("ge-proton") {
+        let mut nums = lower
+            .split(|c: char| !c.is_ascii_digit())
+            .filter(|s| !s.is_empty())
+            .filter_map(|s| s.parse::<u32>().ok());
+        let major = nums.next().unwrap_or(0);
+        let minor = nums.next().unwrap_or(0);
+        return (1, major, minor);
+    }
+    (0, 0, 0)
+}
+
+/// Choose the best matching Proton installation, honoring Steam's `CompatToolMapping` name when set.
+pub fn select_proton_installation<'a>(
+    installs: &'a [ProtonInstallation],
+    preferred_tool: Option<&str>,
+) -> Option<&'a ProtonInstallation> {
+    if let Some(pref) = preferred_tool.map(str::trim).filter(|s| !s.is_empty()) {
+        let pref_lower = pref.to_ascii_lowercase();
+        // 1. Exact case-insensitive folder match (e.g. "GE-Proton9-20", "Proton 9.0").
+        if let Some(hit) = installs
+            .iter()
+            .find(|i| i.name.eq_ignore_ascii_case(&pref_lower))
+        {
+            return Some(hit);
+        }
+        // 2. Steam internal compat tool IDs from config.vdf (e.g. "proton_experimental", "proton_9", "proton_10", "proton_hotfix").
+        if let Some(token) = pref_lower.strip_prefix("proton_") {
+            if token == "experimental"
+                && let Some(hit) = installs
+                    .iter()
+                    .find(|i| i.name.to_ascii_lowercase().contains("experimental"))
+            {
+                return Some(hit);
+            }
+            if token == "hotfix"
+                && let Some(hit) = installs
+                    .iter()
+                    .find(|i| i.name.to_ascii_lowercase().contains("hotfix"))
+            {
+                return Some(hit);
+            }
+            if let Some(major) = token
+                .split(|c: char| !c.is_ascii_digit())
+                .find(|s| !s.is_empty())
+            {
+                let prefix = format!("proton {major}");
+                if let Some(hit) = installs
+                    .iter()
+                    .find(|i| i.name.to_ascii_lowercase().starts_with(&prefix))
+                {
+                    return Some(hit);
+                }
+            }
+        }
+    }
+    installs.first()
+}
+
+/// Detect the active Proton version label for Assetto Corsa on Linux (e.g. `"Proton 9.0"`).
+/// Returns `None` on Windows or when no Proton installation is detected.
+pub fn detect_active_proton_label(install_dir: &Path) -> Option<String> {
+    #[cfg(windows)]
+    {
+        let _ = install_dir;
+        None
+    }
+    #[cfg(not(windows))]
+    {
+        resolve_linux_proton(install_dir).map(|p| p.name)
+    }
+}
+
+#[cfg(not(windows))]
+fn resolve_linux_proton(install_dir: &Path) -> Option<ProtonInstallation> {
+    let mut common_dirs = Vec::new();
+    if let Some(steamapps) = install_dir.parent().and_then(Path::parent) {
+        common_dirs.push(steamapps.join("common"));
+    }
+    for lib in scrutineer_paths::steam_library_roots() {
+        common_dirs.push(lib.join("steamapps").join("common"));
+    }
+
+    let mut compat_dirs = Vec::new();
+    if let Some(home) = std::env::var_os("HOME").map(PathBuf::from) {
+        compat_dirs.push(home.join(".steam/root/compatibilitytools.d"));
+        compat_dirs.push(home.join(".steam/steam/compatibilitytools.d"));
+        compat_dirs.push(home.join(".local/share/Steam/compatibilitytools.d"));
+        compat_dirs.push(
+            home.join(".var/app/com.valvesoftware.Steam/.local/share/Steam/compatibilitytools.d"),
+        );
+    }
+
+    let installs = discover_proton_installations_in(&common_dirs, &compat_dirs);
+    let preferred = scrutineer_paths::detect_steam_compat_tool(AC_STEAM_APP_ID);
+    select_proton_installation(&installs, preferred.as_deref()).cloned()
+}
+
 #[cfg(not(windows))]
 fn spawn_game_linux(install_dir: &Path, exe: &Path) -> io::Result<Child> {
-    // `install_dir` is `<steam_lib>/steamapps/common/assettocorsa`.
-    if let Some(steamapps) = install_dir.parent().and_then(Path::parent)
-        && let Some(proton) = find_proton_binary(steamapps)
-    {
-        let compat_data = steamapps.join("compatdata").join(AC_STEAM_APP_ID);
-        let steam_root = steamapps.parent().unwrap_or(steamapps);
-        return Command::new(proton)
+    if let Some(proton) = resolve_linux_proton(install_dir) {
+        // Prefer compatdata inside AC's own library, falling back to any Steam library that holds it.
+        let mut compat_data = install_dir
+            .parent()
+            .and_then(Path::parent)
+            .map(|sa| sa.join("compatdata").join(AC_STEAM_APP_ID))
+            .unwrap_or_default();
+        if !compat_data.is_dir() {
+            for lib in scrutineer_paths::steam_library_roots() {
+                let candidate = lib
+                    .join("steamapps")
+                    .join("compatdata")
+                    .join(AC_STEAM_APP_ID);
+                if candidate.is_dir() {
+                    compat_data = candidate;
+                    break;
+                }
+            }
+        }
+        let steam_root = scrutineer_paths::steam_roots()
+            .into_iter()
+            .next()
+            .or_else(|| {
+                install_dir
+                    .parent()
+                    .and_then(Path::parent)
+                    .and_then(Path::parent)
+                    .map(Path::to_path_buf)
+            })
+            .unwrap_or_else(|| install_dir.to_path_buf());
+
+        return Command::new(&proton.binary)
             .arg("waitforexitandrun")
             .arg(exe)
             .current_dir(install_dir)
@@ -782,35 +970,6 @@ fn spawn_game_linux(install_dir: &Path, exe: &Path) -> io::Result<Child> {
     Command::new("steam")
         .args(["-applaunch", AC_STEAM_APP_ID])
         .spawn()
-}
-
-#[cfg(not(windows))]
-fn find_proton_binary(steamapps: &Path) -> Option<PathBuf> {
-    let common = steamapps.join("common");
-    for name in [
-        "Proton - Experimental",
-        "Proton 9.0",
-        "Proton 9.0 (Beta)",
-        "Proton 8.0",
-    ] {
-        let bin = common.join(name).join("proton");
-        if bin.is_file() {
-            return Some(bin);
-        }
-    }
-    // Check user-installed GE-Proton / compatibility tools.
-    if let Some(home) = std::env::var_os("HOME").map(PathBuf::from) {
-        let compat_d = home.join(".steam/root/compatibilitytools.d");
-        if let Ok(entries) = fs::read_dir(compat_d) {
-            for entry in entries.flatten() {
-                let bin = entry.path().join("proton");
-                if bin.is_file() {
-                    return Some(bin);
-                }
-            }
-        }
-    }
-    None
 }
 
 impl RunningGame {
@@ -1093,5 +1252,72 @@ mod tests {
         assert_eq!(ini_value(&ini, "REPLAY", "ACTIVE"), Some("0"));
         assert_eq!(ini_value(&ini, "CAR_0", "SKIN"), Some("00_white"));
         assert_eq!(ini_value(&ini, "CAR_0", "MODEL"), Some("-"));
+    }
+
+    #[test]
+    fn discovers_ranks_and_selects_proton_installations() {
+        let unique = SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("scrutineer_proton_{unique}"));
+        let common = root.join("common");
+        let compat = root.join("compatibilitytools.d");
+        for name in [
+            "Proton 8.0",
+            "Proton 9.0 (Beta)",
+            "Proton 9.0",
+            "Proton 10.0",
+            "Proton - Experimental",
+            "NotAProtonDir",
+        ] {
+            let dir = common.join(name);
+            fs::create_dir_all(&dir).unwrap();
+            if name != "NotAProtonDir" {
+                fs::write(dir.join("proton"), "#!/bin/sh\n").unwrap();
+            }
+        }
+        for name in ["GE-Proton9-20", "GE-Proton10-1"] {
+            let dir = compat.join(name);
+            fs::create_dir_all(&dir).unwrap();
+            fs::write(dir.join("proton"), "#!/bin/sh\n").unwrap();
+        }
+
+        let installs = discover_proton_installations_in(
+            &[common.clone(), common.clone()],
+            std::slice::from_ref(&compat),
+        );
+        let names: Vec<&str> = installs.iter().map(|i| i.name.as_str()).collect();
+        assert_eq!(
+            names,
+            vec![
+                "Proton - Experimental",
+                "Proton 10.0",
+                "Proton 9.0",
+                "Proton 9.0 (Beta)",
+                "Proton 8.0",
+                "GE-Proton10-1",
+                "GE-Proton9-20",
+            ]
+        );
+
+        assert_eq!(
+            select_proton_installation(&installs, None).map(|p| p.name.as_str()),
+            Some("Proton - Experimental")
+        );
+        assert_eq!(
+            select_proton_installation(&installs, Some("proton_9")).map(|p| p.name.as_str()),
+            Some("Proton 9.0")
+        );
+        assert_eq!(
+            select_proton_installation(&installs, Some("proton_10")).map(|p| p.name.as_str()),
+            Some("Proton 10.0")
+        );
+        assert_eq!(
+            select_proton_installation(&installs, Some("GE-Proton9-20")).map(|p| p.name.as_str()),
+            Some("GE-Proton9-20")
+        );
+
+        let _ = fs::remove_dir_all(&root);
     }
 }

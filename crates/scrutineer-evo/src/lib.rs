@@ -32,37 +32,33 @@ pub fn detect_evo_mods_dir() -> Option<PathBuf> {
     }
     #[cfg(not(windows))]
     {
-        let home = std::env::var_os("HOME")?;
-        let candidates = [
-            PathBuf::from(&home)
-                .join(".steam/steam/steamapps/compatdata/3058630/pfx/drive_c/users/steamuser/Saved Games/ACE"),
-            PathBuf::from(&home)
-                .join(".local/share/Steam/steamapps/compatdata/3058630/pfx/drive_c/users/steamuser/Saved Games/ACE"),
-        ];
-        candidates
-            .into_iter()
-            .find(|p| p.is_dir())
-            .map(|p| p.join("mods"))
+        for lib in scrutineer_paths::steam_library_roots() {
+            let base = lib
+                .join("steamapps")
+                .join("compatdata")
+                .join(scrutineer_paths::EVO_STEAM_APP_ID)
+                .join("pfx/drive_c/users/steamuser/Saved Games/ACE");
+            if base.is_dir() {
+                return Some(base.join("mods"));
+            }
+        }
+        None
     }
 }
 
 /// Detect the modified timestamp (Unix seconds) of the installed AC EVO executable, if present.
 pub fn detect_evo_build_mtime() -> Option<u64> {
-    let candidates = [
-        PathBuf::from(
-            r"C:\Program Files (x86)\Steam\steamapps\common\Assetto Corsa EVO\AssettoCorsaEVO.exe",
-        ),
-        PathBuf::from(r"C:\Steam\steamapps\common\Assetto Corsa EVO\AssettoCorsaEVO.exe"),
-    ];
-    for exe in candidates {
-        if let Ok(meta) = fs::metadata(&exe)
-            && let Ok(m) = meta.modified()
-            && let Ok(d) = m.duration_since(UNIX_EPOCH)
-        {
-            return Some(d.as_secs());
-        }
-    }
-    None
+    let dir = scrutineer_paths::detect_evo_install_dir()?;
+    evo_exe_mtime_in(&dir)
+}
+
+/// Read the modified timestamp (Unix seconds) of `AssettoCorsaEVO.exe` inside an EVO install dir.
+pub fn evo_exe_mtime_in(install_dir: &Path) -> Option<u64> {
+    let exe = install_dir.join("AssettoCorsaEVO.exe");
+    let meta = fs::metadata(&exe).ok()?;
+    let modified = meta.modified().ok()?;
+    let dur = modified.duration_since(UNIX_EPOCH).ok()?;
+    Some(dur.as_secs())
 }
 
 fn disabled_dir(mods_dir: &Path) -> PathBuf {
@@ -228,6 +224,28 @@ mod tests {
 
         delete_disabled_evo_mod(&mods_dir, "porsche_992_cup.kspkg").unwrap();
         assert!(scan_evo_mods(&mods_dir, None).is_empty());
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn rejects_invalid_names_and_reads_evo_exe_mtime() {
+        assert!(validate_file_name("").is_err());
+        assert!(validate_file_name("../escape.kspkg").is_err());
+        assert!(validate_file_name("sub/car.kspkg").is_err());
+        assert!(validate_file_name("car.zip").is_err());
+        assert!(validate_file_name("car_mod.KSPKG").is_ok());
+
+        let unique = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("scrutineer_evo_exe_{unique}"));
+        fs::create_dir_all(&root).unwrap();
+        assert!(evo_exe_mtime_in(&root).is_none());
+
+        fs::write(root.join("AssettoCorsaEVO.exe"), b"MZ").unwrap();
+        assert!(evo_exe_mtime_in(&root).is_some_and(|secs| secs > 0));
 
         let _ = fs::remove_dir_all(&root);
     }

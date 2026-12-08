@@ -167,21 +167,43 @@ pub fn pick_folder_dialog(initial: Option<&Path>) -> Option<PathBuf> {
     {
         use std::process::Command;
 
-        let mut cmd = Command::new("zenity");
-        cmd.args([
+        let mut zenity = Command::new("zenity");
+        zenity.args([
             "--file-selection",
             "--directory",
             "--title=Select Assetto Corsa install folder",
         ]);
         if let Some(dir) = initial.filter(|p| p.is_dir()) {
-            cmd.arg(format!("--filename={}/", dir.display()));
+            zenity.arg(format!("--filename={}/", dir.display()));
         }
-        let out = cmd.output().ok()?;
-        if !out.status.success() {
-            return None;
+        match zenity.output() {
+            Ok(out) => {
+                if !out.status.success() {
+                    return None;
+                }
+                let picked = String::from_utf8_lossy(&out.stdout).trim().to_string();
+                return (!picked.is_empty()).then(|| PathBuf::from(picked));
+            }
+            Err(_) => {
+                // Fall back to KDE's `kdialog` (default on SteamOS / Steam Deck & KDE Plasma).
+                let start = initial
+                    .filter(|p| p.is_dir())
+                    .map(|p| p.to_path_buf())
+                    .or_else(|| std::env::var_os("HOME").map(PathBuf::from))
+                    .unwrap_or_else(|| PathBuf::from("/"));
+                let out = Command::new("kdialog")
+                    .arg("--getexistingdirectory")
+                    .arg(start)
+                    .args(["--title", "Select Assetto Corsa install folder"])
+                    .output()
+                    .ok()?;
+                if !out.status.success() {
+                    return None;
+                }
+                let picked = String::from_utf8_lossy(&out.stdout).trim().to_string();
+                (!picked.is_empty()).then(|| PathBuf::from(picked))
+            }
         }
-        let picked = String::from_utf8_lossy(&out.stdout).trim().to_string();
-        (!picked.is_empty()).then(|| PathBuf::from(picked))
     }
 }
 

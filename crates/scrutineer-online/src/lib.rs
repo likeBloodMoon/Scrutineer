@@ -728,4 +728,66 @@ mod tests {
         assert_eq!(clean, "AC CIS | Saint-Petersburg | assettocis.com");
         assert_eq!(port, Some(18000));
     }
+
+    #[test]
+    fn deduplicates_lobby_servers_and_applies_cm_port_hint() {
+        let raw = r#"[
+            {
+                "ip": "10.0.0.1",
+                "port": 9600,
+                "cport": 0,
+                "tport": 9600,
+                "name": "Trackday ⓘ18000",
+                "track": "monza",
+                "cars": ["ks_ferrari_488_gt3"],
+                "clients": 5,
+                "maxclients": 20,
+                "pass": false
+            },
+            {
+                "ip": "10.0.0.1",
+                "port": 9600,
+                "cport": 18000,
+                "tport": 9600,
+                "name": "Duplicate Entry",
+                "track": "monza",
+                "cars": ["ks_ferrari_488_gt3"],
+                "clients": 5,
+                "maxclients": 20,
+                "pass": false
+            }
+        ]"#;
+        let servers = parse_lobby_json(raw).unwrap();
+        assert_eq!(servers.len(), 1);
+        assert_eq!(servers[0].name, "Trackday");
+        assert_eq!(servers[0].cport, 18000);
+    }
+
+    #[test]
+    fn missing_content_reports_ready_and_missing_track() {
+        let raw = r#"[{
+            "ip": "10.0.0.2",
+            "port": 9600,
+            "cport": 8081,
+            "tport": 9600,
+            "name": "Spa GT3",
+            "track": "spa",
+            "cars": ["car_a", "car_b"],
+            "clients": 1,
+            "maxclients": 16,
+            "pass": false
+        }]"#;
+        let servers = parse_lobby_json(raw).unwrap();
+        let all_cars = HashSet::from(["car_a", "car_b"]);
+        let all_tracks = HashSet::from(["spa"]);
+        let ok = check_missing_content(&servers[0], &all_cars, &all_tracks);
+        assert!(ok.ready);
+        assert!(ok.missing_track.is_none());
+        assert!(ok.missing_cars.is_empty());
+
+        let no_tracks: HashSet<&str> = HashSet::new();
+        let miss = check_missing_content(&servers[0], &all_cars, &no_tracks);
+        assert!(!miss.ready);
+        assert_eq!(miss.missing_track.as_deref(), Some("spa"));
+    }
 }

@@ -1,6 +1,7 @@
 use std::path::{Path, PathBuf};
 
 pub const AC_STEAM_APP_ID: &str = "244210";
+pub const EVO_STEAM_APP_ID: &str = "3058630";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AcPaths {
@@ -19,28 +20,7 @@ impl AcPaths {
 
     /// Auto-detect the Assetto Corsa installation from Steam's `libraryfolders.vdf`.
     pub fn detect() -> Option<Self> {
-        for steam_root in steam_roots() {
-            let vdf_path = steam_root.join("steamapps").join("libraryfolders.vdf");
-            if let Ok(content) = std::fs::read_to_string(&vdf_path) {
-                let mut libs = parse_library_folders(&content);
-                // Check the library claiming app 244210 first.
-                libs.sort_by_key(|(_, has_ac)| !*has_ac);
-                for (lib, _) in libs {
-                    let candidate = lib.join("steamapps").join("common").join("assettocorsa");
-                    if let Some(paths) = Self::from_install_dir(candidate) {
-                        return Some(paths);
-                    }
-                }
-            }
-            let direct = steam_root
-                .join("steamapps")
-                .join("common")
-                .join("assettocorsa");
-            if let Some(paths) = Self::from_install_dir(direct) {
-                return Some(paths);
-            }
-        }
-        None
+        find_steam_game_dir(AC_STEAM_APP_ID, "assettocorsa").and_then(Self::from_install_dir)
     }
 
     pub fn cars_dir(&self) -> PathBuf {
@@ -96,7 +76,8 @@ pub fn steam_running() -> Option<bool> {
     }
 }
 
-fn steam_roots() -> Vec<PathBuf> {
+/// Return all detected Steam root directories on this machine.
+pub fn steam_roots() -> Vec<PathBuf> {
     let mut roots = Vec::new();
 
     #[cfg(windows)]
@@ -133,14 +114,80 @@ fn steam_roots() -> Vec<PathBuf> {
         .collect()
 }
 
+/// Return all Steam library roots (the Steam install root(s) plus every path listed in `libraryfolders.vdf`).
+pub fn steam_library_roots() -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    let mut push_unique = |p: PathBuf| {
+        if !p.is_dir() {
+            return;
+        }
+        #[cfg(windows)]
+        let exists = out
+            .iter()
+            .any(|r: &PathBuf| r.as_os_str().eq_ignore_ascii_case(p.as_os_str()));
+        #[cfg(not(windows))]
+        let exists = out.iter().any(|r: &PathBuf| r == &p);
+        if !exists {
+            out.push(p);
+        }
+    };
+
+    for root in steam_roots() {
+        let vdf_path = root.join("steamapps").join("libraryfolders.vdf");
+        if let Ok(content) = std::fs::read_to_string(&vdf_path) {
+            for (lib, _) in parse_library_folders(&content) {
+                push_unique(lib);
+            }
+        }
+        push_unique(root);
+    }
+    out
+}
+
+/// Locate a Steam game directory (`<lib>/steamapps/common/<folder_name>`) across all Steam libraries,
+/// prioritizing the library whose `libraryfolders.vdf` lists `app_id`.
+pub fn find_steam_game_dir(app_id: &str, folder_name: &str) -> Option<PathBuf> {
+    for steam_root in steam_roots() {
+        let vdf_path = steam_root.join("steamapps").join("libraryfolders.vdf");
+        if let Ok(content) = std::fs::read_to_string(&vdf_path) {
+            let mut libs = parse_library_folders_for_app(&content, app_id);
+            libs.sort_by_key(|(_, has_app)| !*has_app);
+            for (lib, _) in libs {
+                let candidate = lib.join("steamapps").join("common").join(folder_name);
+                if candidate.is_dir() {
+                    return Some(candidate);
+                }
+            }
+        }
+        let direct = steam_root
+            .join("steamapps")
+            .join("common")
+            .join(folder_name);
+        if direct.is_dir() {
+            return Some(direct);
+        }
+    }
+    None
+}
+
+/// Auto-detect the Assetto Corsa EVO installation directory from Steam's `libraryfolders.vdf`.
+pub fn detect_evo_install_dir() -> Option<PathBuf> {
+    find_steam_game_dir(EVO_STEAM_APP_ID, "Assetto Corsa EVO")
+}
+
 /// Parse Steam's `libraryfolders.vdf` into `(library_path, contains_ac)` pairs.
 pub fn parse_library_folders(vdf: &str) -> Vec<(PathBuf, bool)> {
+    parse_library_folders_for_app(vdf, AC_STEAM_APP_ID)
+}
+
+/// Parse Steam's `libraryfolders.vdf` into `(library_path, contains_app)` pairs for any Steam App ID.
+pub fn parse_library_folders_for_app(vdf: &str, app_id: &str) -> Vec<(PathBuf, bool)> {
     let tokens = tokenize_vdf(vdf);
     let mut libraries = Vec::new();
     let mut depth = 0usize;
     let mut in_apps = false;
     let mut current_path: Option<PathBuf> = None;
-    let mut current_has_ac = false;
+    let mut current_has_app = false;
     let mut i = 0;
 
     while i < tokens.len() {
@@ -157,9 +204,9 @@ pub fn parse_library_folders(vdf: &str) -> Vec<(PathBuf, bool)> {
                     in_apps = false;
                 } else if depth == 2 {
                     if let Some(path) = current_path.take() {
-                        libraries.push((path, current_has_ac));
+                        libraries.push((path, current_has_app));
                     }
-                    current_has_ac = false;
+                    current_has_app = false;
                 }
                 depth = depth.saturating_sub(1);
                 i += 1;
@@ -168,8 +215,8 @@ pub fn parse_library_folders(vdf: &str) -> Vec<(PathBuf, bool)> {
                 let val = &tokens[i + 1];
                 if depth == 2 && key.eq_ignore_ascii_case("path") && !val.is_empty() {
                     current_path = Some(PathBuf::from(val));
-                } else if in_apps && key == AC_STEAM_APP_ID {
-                    current_has_ac = true;
+                } else if in_apps && key == app_id {
+                    current_has_app = true;
                 }
                 i += 2;
             }
@@ -304,6 +351,81 @@ pub fn parse_login_users_steam_id(vdf: &str) -> Option<String> {
     fallback
 }
 
+/// Detect Steam's configured Proton / compatibility tool name for `app_id` from `config/config.vdf`.
+pub fn detect_steam_compat_tool(app_id: &str) -> Option<String> {
+    for root in steam_roots() {
+        let vdf = root.join("config").join("config.vdf");
+        if let Ok(content) = std::fs::read_to_string(&vdf)
+            && let Some(tool) = parse_steam_compat_tool(&content, app_id)
+        {
+            return Some(tool);
+        }
+    }
+    None
+}
+
+/// Parse Steam's `config/config.vdf` `CompatToolMapping` section for `app_id`,
+/// falling back to Steam's global `"0"` entry if no per-app override is set.
+pub fn parse_steam_compat_tool(vdf: &str, app_id: &str) -> Option<String> {
+    let tokens = tokenize_vdf(vdf);
+    let mut depth = 0usize;
+    let mut compat_depth: Option<usize> = None;
+    let mut current_entry: Option<String> = None;
+    let mut app_match: Option<String> = None;
+    let mut global_default: Option<String> = None;
+    let mut i = 0;
+
+    while i < tokens.len() {
+        match tokens[i].as_str() {
+            "{" => {
+                depth += 1;
+                if compat_depth.is_none()
+                    && i > 0
+                    && tokens[i - 1].eq_ignore_ascii_case("CompatToolMapping")
+                {
+                    compat_depth = Some(depth);
+                } else if let Some(cd) = compat_depth
+                    && depth == cd + 1
+                    && i > 0
+                {
+                    current_entry = Some(tokens[i - 1].clone());
+                }
+                i += 1;
+            }
+            "}" => {
+                if let Some(cd) = compat_depth {
+                    if depth == cd + 1 {
+                        current_entry = None;
+                    } else if depth == cd {
+                        compat_depth = None;
+                    }
+                }
+                depth = depth.saturating_sub(1);
+                i += 1;
+            }
+            key if i + 1 < tokens.len() && tokens[i + 1] != "{" && tokens[i + 1] != "}" => {
+                if let Some(cd) = compat_depth
+                    && depth == cd + 1
+                    && key.eq_ignore_ascii_case("name")
+                {
+                    let val = tokens[i + 1].trim();
+                    if !val.is_empty() {
+                        match current_entry.as_deref() {
+                            Some(e) if e == app_id => app_match = Some(val.to_string()),
+                            Some("0") => global_default = Some(val.to_string()),
+                            _ => {}
+                        }
+                    }
+                }
+                i += 2;
+            }
+            _ => i += 1,
+        }
+    }
+
+    app_match.or(global_default)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -366,5 +488,59 @@ mod tests {
             Some("76561198000000002")
         );
         assert_eq!(parse_login_users_steam_id(""), None);
+    }
+
+    #[test]
+    fn parses_library_folders_for_evo_and_compat_tool_mapping() {
+        let libs_vdf = r#"
+"libraryfolders"
+{
+	"0" { "path" "C:\\Steam" "apps" { "244210" "1" } }
+	"1" { "path" "D:\\Games\\Steam" "apps" { "3058630" "1" } }
+}
+"#;
+        let evo_libs = parse_library_folders_for_app(libs_vdf, EVO_STEAM_APP_ID);
+        assert_eq!(evo_libs.len(), 2);
+        assert_eq!(evo_libs[0], (PathBuf::from(r"C:\Steam"), false));
+        assert_eq!(evo_libs[1], (PathBuf::from(r"D:\Games\Steam"), true));
+
+        let config_vdf = r#"
+"InstallConfigStore"
+{
+	"Software"
+	{
+		"Valve"
+		{
+			"Steam"
+			{
+				"CompatToolMapping"
+				{
+					"0"
+					{
+						"name"		"proton_experimental"
+						"config"	""
+						"priority"	"75"
+					}
+					"244210"
+					{
+						"name"		"GE-Proton9-20"
+						"config"	""
+						"priority"	"250"
+					}
+				}
+			}
+		}
+	}
+}
+"#;
+        assert_eq!(
+            parse_steam_compat_tool(config_vdf, AC_STEAM_APP_ID).as_deref(),
+            Some("GE-Proton9-20")
+        );
+        assert_eq!(
+            parse_steam_compat_tool(config_vdf, EVO_STEAM_APP_ID).as_deref(),
+            Some("proton_experimental")
+        );
+        assert_eq!(parse_steam_compat_tool("", AC_STEAM_APP_ID), None);
     }
 }

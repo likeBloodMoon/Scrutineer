@@ -987,4 +987,58 @@ mod tests {
 
         let _ = fs::remove_dir_all(&root);
     }
+
+    #[test]
+    fn detects_conflicts_and_skips_unselected_archive_items() {
+        let root = temp_ac_root("conflicts");
+        fs::create_dir_all(root.join("content/cars/existing_car/ui")).unwrap();
+        fs::write(
+            root.join("content/cars/existing_car/ui/ui_car.json"),
+            br#"{"name":"Original"}"#,
+        )
+        .unwrap();
+
+        let zip_path = root.join("pack.zip");
+        {
+            let f = File::create(&zip_path).unwrap();
+            let mut w = zip::ZipWriter::new(f);
+            w.start_file(
+                "content/cars/existing_car/ui/ui_car.json",
+                SimpleFileOptions::default(),
+            )
+            .unwrap();
+            w.write_all(br#"{"name":"Overwritten"}"#).unwrap();
+            w.start_file(
+                "content/cars/new_car/ui/ui_car.json",
+                SimpleFileOptions::default(),
+            )
+            .unwrap();
+            w.write_all(br#"{"name":"New Car"}"#).unwrap();
+            w.finish().unwrap();
+        }
+
+        let paths = AcPaths::from_install_dir(root.clone()).unwrap();
+        let mut preview = inspect_archive(&zip_path, &paths).unwrap();
+        assert_eq!(preview.items.len(), 2);
+
+        let existing = preview
+            .items
+            .iter_mut()
+            .find(|i| i.id == "existing_car")
+            .unwrap();
+        assert!(existing.already_installed);
+        existing.selected = false;
+
+        let new_item = preview.items.iter().find(|i| i.id == "new_car").unwrap();
+        assert!(!new_item.already_installed);
+
+        let (count, _) = install_preview(&preview, &paths).unwrap();
+        assert_eq!(count, 1);
+        assert!(root.join("content/cars/new_car/ui/ui_car.json").is_file());
+        let orig =
+            fs::read_to_string(root.join("content/cars/existing_car/ui/ui_car.json")).unwrap();
+        assert!(orig.contains("Original"));
+
+        let _ = fs::remove_dir_all(&root);
+    }
 }

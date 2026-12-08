@@ -3018,6 +3018,9 @@ dependencies = [
 [[package]]
 name = "scrutineer-evo"
 version = "0.1.0"
+dependencies = [
+ "scrutineer-paths",
+]
 
 [[package]]
 name = "scrutineer-install"
@@ -3032,6 +3035,7 @@ dependencies = [
 name = "scrutineer-launch"
 version = "0.1.0"
 dependencies = [
+ "scrutineer-paths",
  "serde",
  "serde_json",
 ]
