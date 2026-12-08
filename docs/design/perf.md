@@ -39,4 +39,4 @@ Environment: Windows x86_64, Rust 1.92.0 (`--release`, thin LTO), 5,000 syntheti
 | Windowed GPU scroll (5,000 cars, desktop & Steam Deck) | `< 16 ms` (60 fps) | Pending Step 7 |
 | Thumbnail memory cap | Fixed `128 MB` LRU cap (implemented in `apps/desktop/src/thumbs.rs`) | Measured under load in Step 7 |
 | Idle CPU | Close to `0%` | **`0.3%` of one core** over 10 s idle, no controller attached (with a controller the UI polls at ~30 Hz) |
-| Process memory after warm launch | — | `100 MB` working set / `239 MB` private (includes GPU driver allocations); release binary `9.7 MB` |
+| Process memory after warm launch | — | `100 MB` working set / `239 MB` private (includes GPU driver allocations); release binary **`7.38 MB`** (`opt-level = "s"`, LTO, stripped, `ureq`) |
